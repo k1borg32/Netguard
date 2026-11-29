@@ -157,6 +157,27 @@ Four slices went through the stack with 0 rejected flows. Precision, recall and 
 
 The misses come from the detection thresholds, not from the import.
 
+### 10.6 IT-04 re-run after the converter fix (2026-11-29)
+
+The slices were cut again from the converted files after normal server replies were turned around (section 5). Result:
+
+| Slice | Detected | False alarms |
+|---|---|---|
+| port_scan, `port_scan-003` | missed (at most 5 ports in 10 s, the rule needs 100) | 3 `suspicious_pattern` |
+| brute_force, `brute_force-001`, first 300 s | found: P 1.00, R 1.00, F1 1.00 (4 detections) | 11: 5 `dos`, 6 `suspicious_pattern` (18 per 10 min) |
+| dos, `dos-001`, first 120 s | missed (see 10.5) | 1 `suspicious_pattern` |
+
+All false alarms come from internal clients (192.168.10.8, .9, .14, .15, .16, .51) that browse the internet. No false
+`port_scan` or `brute_force` alarm is left. The remaining causes are in the detection rules, not in the data:
+
+- `suspicious_pattern` fires when a host contacts 50 or more hosts it has not contacted in the last 600 s. A web browser
+  reaches that on its own (52 to 173 new hosts in 60 s, mostly CDNs).
+- `dos` fires on single flows of 35,000 to 400,000 packets (for example a download from 13.107.4.50) because the packets
+  of a flow are counted in the second where the flow starts, not spread over its duration.
+
+Both are reported to the detection owner. The DQ-02 target (no HIGH or CRITICAL, at most 2 alerts per 10 min) is not met
+yet.
+
 ## 11. Import speed on large files (PT-07)
 
 Measured on a MacBook (Darwin arm64, 10 CPUs, Python 3.14) on 2026-11-22 with `tests/performance/import_speed.py`. The test files are generated (a 1,000,000-flow CSV of 74 MB, PCAPs of 150 MB and 60 MB) and are not committed (`data/tmp/`).
