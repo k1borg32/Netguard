@@ -61,6 +61,9 @@ them as `suspicious_pattern`. CIC-IDS2017 has **no ground truth for
 - **Direction:** CICFlowMeter names the sender of the first packet "source", so a reply of the victim can be
   recorded server -> client. Attack flows from the victim network (192.168.10.x) to 172.16.0.1 are turned around
   (addresses and ports swapped), so the attacker is always the source, as in the manifests.
+- **Normal flows from a service port** (source port below 1024, destination port 1024 or higher) are server replies
+  recorded the same way. They are turned around too, so the client is the source. Without this a busy server looks
+  like a scanner: it "connects" to thousands of client ports (false alarms, DQ-02).
 - **Label noise:** a few labels in the source are known to be inconsistent;
   they are taken as they are.
 

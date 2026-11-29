@@ -173,7 +173,7 @@ def test_attack_flow_recorded_server_to_client_is_turned_around(tmp_path):
         " Destination IP": "172.16.0.1",
         " Destination Port": "4444",
     }
-    benign_reply = {k: v for k, v in reply.items() if k != " Label"}
+    benign_reply = {**{k: v for k, v in reply.items() if k != " Label"}, " Source Port": "5000"}
     src = _write(tmp_path / "in.csv", [_row(**reply), _row(**benign_reply)])
     dst = tmp_path / "out.csv"
 
@@ -187,4 +187,19 @@ def test_attack_flow_recorded_server_to_client_is_turned_around(tmp_path):
         "192.168.10.50",
         "80",
     )
-    assert (benign["src_ip"], benign["src_port"]) == ("192.168.10.50", "80")
+    assert (benign["src_ip"], benign["src_port"]) == ("192.168.10.50", "5000")
+
+
+def test_normal_flow_from_a_service_port_is_turned_around(tmp_path):
+    """DQ-02: a server reply (source port below 1024, destination port above) gets the client as source."""
+    reply = {" Source IP": "192.168.10.50", " Source Port": "443", " Destination IP": "192.168.10.9", " Destination Port": "52000"}
+    request = {" Source IP": "192.168.10.9", " Source Port": "52001", " Destination IP": "192.168.10.50", " Destination Port": "443"}
+    src = _write(tmp_path / "in.csv", [_row(**reply), _row(**request)])
+    dst = tmp_path / "out.csv"
+
+    stats = convert_cic.convert(str(src), str(dst))
+    first, second = _read(dst)
+
+    assert stats["turned_around_normal"] == 1 and stats["turned_around"] == 0
+    assert (first["src_ip"], first["src_port"], first["dst_ip"], first["dst_port"]) == ("192.168.10.9", "52000", "192.168.10.50", "443")
+    assert (second["src_ip"], second["dst_port"]) == ("192.168.10.9", "443")
