@@ -411,6 +411,7 @@ which the test is planned. Automated tests carry their ID in the docstring.
 | UT-24 | Detection quality matching: same class, attacker or target, window give or take one window; wrong class, `unknown`, several detections per episode, small episodes left out of recall | NFR11 | the rules of section 3.6 | `tests/unit/test_detection_quality.py` | pass |
 | UT-25 | Scan test files and slice tool: identical on every run, valid flows, manifest matches the CSV, PCAP gives the same scan, slice with its own manifest | NFR05, NFR11 | all checks hold | `tests/unit/test_scan_fixtures.py` | pass |
 | UT-26 | Fast flow check of the importer agrees with the JSON schema: never accepts what the schema rejects, same rejection reason | NFR01, F01 | all checks hold | `tests/unit/test_importer_fast_validation.py` | pass |
+| UT-27 | Importer from start to end with a fake broker: topic and key of every message, dead letter, summary line, exit codes, replay, PCAP | F01, F10, F15, SEC-02 | all checks hold | `tests/unit/test_importer_main.py` | pass |
 
 ### Integration tests (IT)
 
