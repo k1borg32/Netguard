@@ -166,6 +166,7 @@ def convert(
     rows: list[list] = []  # [ts, has_seconds, duration_ms, src, dst, sport, dport, proto, pkts, bytes, flags, label]
     read = 0
     turned_around = 0
+    turned_around_normal = 0
 
     with open(src, newline="", encoding="latin-1") as f:
         reader = csv.reader(f)
@@ -219,6 +220,10 @@ def convert(
             if label != "normal" and src_ip.startswith(VICTIM_NET) and dst_ip == ATTACKER_NAT:
                 src_ip, dst_ip, sport, dport = dst_ip, src_ip, dport, sport
                 turned_around += 1
+            elif label == "normal" and sport < 1024 <= dport:
+                # a server answering from its service port: the client is the initiator
+                src_ip, dst_ip, sport, dport = dst_ip, src_ip, dport, sport
+                turned_around_normal += 1
             rows.append(
                 [
                     ts,
@@ -268,6 +273,7 @@ def convert(
         "last_ts": rows[-1][0] if rows else None,
         "minute_resolution": minute_resolution,
         "turned_around": turned_around,
+        "turned_around_normal": turned_around_normal,
     }
 
 
@@ -308,6 +314,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"time range: {fmt(s['first_ts'])} .. {fmt(s['last_ts'])}")
     if s["turned_around"]:
         print(f"note: {s['turned_around']} attack flows recorded server -> client were turned around.")
+    if s["turned_around_normal"]:
+        print(f"note: {s['turned_around_normal']} normal flows recorded server -> client were turned around.")
     if s["minute_resolution"] and args.spread_minutes:
         print(f"note: {s['minute_resolution']} flows have minute-only timestamps, spread over their minute.")
     elif s["minute_resolution"]:
