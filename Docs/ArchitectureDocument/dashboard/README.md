@@ -51,7 +51,7 @@ anyway, the UI only hides buttons that would fail.
 | Charts | Recharts | See 3.1. |
 | Styling | Plain CSS with CSS variables | No UI kit: small bundle, nothing to learn, enough for tables, forms and cards. |
 | Tests | Vitest + React Testing Library | Component tests (test plan section 8, M4). Same config as Vite. |
-| End-to-end | Playwright | ST-02 to ST-05 and SEC-08 together with M5 in week 7 (issue #14). |
+| End-to-end | Playwright | ST-02, ST-04, ST-05 and SEC-08 with M5 (issue #14): setup and CI by M5, scenarios by M4. |
 
 ### 3.1 Chart library: Recharts
 
@@ -318,9 +318,10 @@ Checked with axe-core on all nine screens with real data: no violations.
 - **Component tests** (Vitest + Testing Library, `npm test`): API client refresh logic, login form, every screen with
   its filters, the settings form, loading and error states, page titles and keyboard focus, time-range and chart
   helpers; 78 tests in 12 files. Run in CI next to the Python tests.
-- **End-to-end** (Playwright, week 7 with M5, issue #14): ST-02 attack from an imported file visible on the dashboard,
-  ST-03 PCAP import visible, ST-04 history filters, ST-05 live statistics and charts update, SEC-08 HTML in a detection
-  field shown as text.
+- **End-to-end** (Playwright, `services/dashboard/e2e`, CI job `e2e`, issue #14): ST-02 the alert of an imported port scan
+  with its evidence and acknowledge, ST-04 History and Flows filters, ST-05 the Overview updates while new flows
+  arrive, SEC-08 HTML in a stored detection and in a configuration shown as text. ST-03 (a PCAP import shown on the
+  dashboard) is not automated; IT-09 checks the PCAP import up to the stored detection.
 - **Security**: `npm audit` in the week 9 scans (issue #17), ZAP baseline against the dashboard (SEC-12).
 
 ## 9. Plan

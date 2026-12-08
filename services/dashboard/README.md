@@ -48,6 +48,16 @@ port scan from a new attacker address, so every run has its own alert. A test si
 that alert with `attacker()` (both in `e2e/helpers.ts`). Test files are named `*.e2e.ts`, so Vitest leaves them alone.
 On Windows run it from a terminal that shows the drive as `D:` (see Troubleshooting in the main README).
 
+| File | Test plan | What it checks |
+|---|---|---|
+| `import.e2e.ts` | ST-02 | the imported scan is in the alert list and opens with its explanation |
+| `alert-evidence.e2e.ts` | ST-02 | summary, feature values and contributing flows of that alert, then acknowledge |
+| `history-flows.e2e.ts` | ST-04 | History filters (source, type, severity, a wrong IP), Flows filters and flow details |
+| `live-overview.e2e.ts` | ST-05 | the Overview grows while new flows are imported, without a reload |
+| `xss.e2e.ts` | SEC-08 | HTML in a stored detection and in a configuration is shown as text, no script runs |
+
+Scenarios that change the stack during a test use `e2e/stack.ts` (`importFlows`, `runInApi`).
+
 ## Structure
 
 | Path | What |
