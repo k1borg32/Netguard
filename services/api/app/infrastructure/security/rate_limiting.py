@@ -59,7 +59,8 @@ class RateLimiter:
 
 
 async def enforce_rate_limit(request: Request) -> None:
-    path = request.scope["route"].path
+    # The request path, not the route's: with nested routers the route path is relative ("/login").
+    path = request.scope["path"]
     if not path.startswith("/api/v1/"):
         return
 

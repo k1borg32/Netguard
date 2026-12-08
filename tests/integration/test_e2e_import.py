@@ -47,7 +47,9 @@ def detection_types(db, attacker: str) -> set[str]:
 def test_port_scan_file_ends_as_a_detection(name, write, source, run_importer, import_dir, stack_db):
     """IT-09 (input of ST-02 and ST-03): all flows are stored with their source and the scan is detected."""
     attacker = new_attacker()
-    file = import_dir / name
+    # flow_id comes from the file name and the position: a new name in every run, so rows of an earlier run
+    # (same name, other content) are not counted as the flows of this run
+    file = import_dir / f"{Path(name).stem}-{uuid.uuid4().hex[:8]}{Path(name).suffix}"
     flows = write(file, attacker)
 
     result = run_importer(file)

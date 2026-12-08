@@ -40,6 +40,21 @@ anyway, the UI only hides buttons that would fail.
 | ![History](wireframes/05-history.svg) | ![Flows](wireframes/06-flows.svg) |
 | ![Settings](wireframes/07-settings.svg) | |
 
+The screens as built (week 9: a flow file with all five attack classes replayed in real time, plus background traffic
+from the load generator) are in [Docs/TestReport/screenshots](../../TestReport/screenshots/):
+
+| Screen | Screenshot |
+|---|---|
+| Login | [01-login.png](../../TestReport/screenshots/01-login.png) |
+| Overview | [02-overview.png](../../TestReport/screenshots/02-overview.png), phone width [10-overview-phone.png](../../TestReport/screenshots/10-overview-phone.png) |
+| Alerts | [03-alerts.png](../../TestReport/screenshots/03-alerts.png) |
+| Alert details (port scan) | [04-alert-details.png](../../TestReport/screenshots/04-alert-details.png) |
+| History | [05-history.png](../../TestReport/screenshots/05-history.png) |
+| Detection details (brute force) | [06-detection-details.png](../../TestReport/screenshots/06-detection-details.png) |
+| Flows | [07-flows.png](../../TestReport/screenshots/07-flows.png) |
+| Flow details | [08-flow-details.png](../../TestReport/screenshots/08-flow-details.png) |
+| Settings (editing a configuration) | [09-settings.png](../../TestReport/screenshots/09-settings.png) |
+
 ## 3. Technology
 
 | Concern | Choice | Why |
@@ -333,7 +348,10 @@ Checked with axe-core on all nine screens with real data: no violations.
 - **End-to-end** (Playwright, week 7 with M5, issue #14): ST-02 attack from an imported file visible on the dashboard,
   ST-03 PCAP import visible, ST-04 history filters, ST-05 live statistics and charts update, SEC-08 HTML in a detection
   field shown as text.
-- **Security**: `npm audit` in the week 9 scans (issue #17), ZAP baseline against the dashboard (SEC-12).
+- **Security**: `npm audit` (week 9, #39): on `main` one high finding, `react-router` 8.5.0 (GHSA-2rq8-3rm6-2w8f and
+  GHSA-qhgm-jj2j-75wj). Both are in server-side rendering and its data loading, which the dashboard doesn't use: it is a
+  client-side app served as static files. Fixed anyway by `react-router` 8.5.3 in #81; with it `npm audit` reports
+  0 vulnerabilities. ZAP baseline against the dashboard is SEC-12 (#17).
 
 ## 9. Plan
 
@@ -346,9 +364,9 @@ The dashboard part of the [work schedule](../../WorkSchedule/README.md):
 | 5 | Alerts list with filters, alert details with evidence, acknowledge (#35) | done |
 | 6 | History and Flows screens (#36) | done |
 | 7 | Settings: detection thresholds (#37) | done |
-| 7 | Playwright end-to-end tests with M5 (#14) | planned |
-| 8 | Loading, error and empty states, accessibility, check under API load (#38) | in review |
-| 9-10 | `npm audit`, screenshots for the test report and the demo, bug fixes (#39) | planned |
+| 7 | Playwright end-to-end tests with M5 (#14): setup and CI by M5 (#81), dashboard scenarios by M4 | in review |
+| 8 | Loading, error and empty states, accessibility, check under API load (#38) | done |
+| 9-10 | `npm audit`, screenshots for the test report and the demo (#39); Overview counts from the summary (G2) | in review |
 
 ## 10. Open questions
 
