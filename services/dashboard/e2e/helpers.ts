@@ -1,6 +1,9 @@
 import { expect, type Page } from '@playwright/test'
 
-/** Address of the port scan that global-setup.ts imported; it has a HIGH port scan alert. */
+/**
+ * Address of the port scan that global-setup.ts imported. It has a port scan alert: HIGH, or MEDIUM when the
+ * 300 ports fall into two 10 s windows.
+ */
 export function attacker(): string {
   const value = process.env.E2E_ATTACKER
   if (!value) throw new Error('E2E_ATTACKER is not set, run the tests with `npx playwright test`')

@@ -501,7 +501,9 @@ Compose project on a fresh database.
 - API-07 / F16: thresholds changed through the API are stored, but the processor only reads `config/detection.yaml`.
 - Late flows (2.3, R14) and the persister crash on a malformed message (RT-06).
 - Not run: the performance ladder above 5,000 flows/s and with 3 processors (PT-03 to PT-05), the resilience
-  scenarios RT-02 to RT-07, SEC-08 (HTML in detection fields), SEC-12 (OWASP ZAP), the Playwright scenarios ST-03 to
-  ST-05. Only RT-01 runs, as the kill-one smoke in CI.
+  scenarios RT-02 to RT-07 and SEC-12 (OWASP ZAP). Only RT-01 runs, as the kill-one smoke in CI. The Playwright
+  scenarios for the rest of ST-02, ST-04, ST-05 and SEC-08 come with #86 (M4) and were not part of this re-test.
+- The Playwright suite logs in about 7 times per run, and behind the dashboard's nginx all logins count as one address
+  for the limit of 10 per minute. Two runs within a minute, or many retries, get 429 on the login.
 - With the limiter working, one user gets about 50 requests per minute from an open overview page (4 requests every
   5 s), so more than two dashboard tabs of the same user can reach the limit of 120.

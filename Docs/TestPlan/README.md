@@ -457,8 +457,8 @@ which the test is planned. Automated tests carry their ID in the docstring.
 | ST-01 | Deployment from a clean clone with the documented command | NFR05, NFR09 | all services healthy within 5 min, integration tests pass | automated in CI (first run after push) |
 | ST-02 | Flow file with a known attack -> dashboard | F09, F12 | alert shown with its evidence | first part automated: an imported scan is in the alert list and opens with its explanation (`services/dashboard/e2e/import.e2e.ts`, Playwright, CI job `e2e`); full evidence check with M4 in week 7 |
 | ST-03 | PCAP import -> dashboard | F01, F12, UC-01 | alerts from the file shown | week 7; input `data/pcap/portscan-small.pcap` |
-| ST-04 | History and filters on the dashboard | F13, UC-04, UC-05 | correct rows for each filter | not run end to end; the filters are covered by the component tests (`HistoryFlowsPages.test.tsx`) |
-| ST-05 | Live statistics and trend charts | F12, UC-06 | values update while traffic runs | not run end to end; the overview is covered by the component tests (`OverviewPage.test.tsx`) |
+| ST-04 | History and filters on the dashboard | F13, UC-04, UC-05 | correct rows for each filter | week 7 |
+| ST-05 | Live statistics and trend charts | F12, UC-06 | values update while traffic runs | week 7 |
 | ST-06 | README procedure done by someone who didn't write it, on a clean machine | NFR05, NFR10 | system runs and demo works without extra help | weeks 4 and 10 (manual) |
 
 ### Detection quality (DQ)
@@ -509,7 +509,7 @@ which the test is planned. Automated tests carry their ID in the docstring.
 | SEC-05 | Tampered or expired JWT | NFR06 | 401 | pass on all protected routes (expired, another user's id, wrong key, `alg: none`, `test_security.py`) |
 | SEC-06 | Injection strings in query parameters | NFR06 | 422 or empty result, no 500, no SQL error in the response | pass (`test_security.py`, 10 strings in 19 query parameters) |
 | SEC-07 | Too many requests from one client | NFR06 | 429 after the limit | pass: login 10 per minute per address (429 even with the right password), 120 requests per minute per user, both with `Retry-After` (`test_security.py`, limits from #82) |
-| SEC-08 | HTML inside detection fields | NFR06 | shown as text on the dashboard, no script runs | pass in the component tests of the overview, alerts and history pages (M4) |
+| SEC-08 | HTML inside detection fields | NFR06 | shown as text on the dashboard, no script runs | week 7 |
 | SEC-09 | Secret scanning | NFR06 | gitleaks on every push finds nothing; `.env` never committed | automated in CI |
 | SEC-10 | Dependency audit (pip-audit, npm audit) | NFR06 | no known high/critical vulnerabilities, or documented | pass on 2026-12-08: pip-audit finds nothing, npm audit found react-router 8.5.0 (updated to 8.5.3) |
 | SEC-11 | Exposed ports and container users | NFR06 | only 127.0.0.1 ports; containers run as non-root | checked in week 1, automated in week 9 |
