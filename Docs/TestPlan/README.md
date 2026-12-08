@@ -411,6 +411,7 @@ which the test is planned. Automated tests carry their ID in the docstring.
 | UT-24 | Detection quality matching: same class, attacker or target, window give or take one window; wrong class, `unknown`, several detections per episode, small episodes left out of recall | NFR11 | the rules of section 3.6 | `tests/unit/test_detection_quality.py` | pass |
 | UT-25 | Scan test files and slice tool: identical on every run, valid flows, manifest matches the CSV, PCAP gives the same scan, slice with its own manifest | NFR05, NFR11 | all checks hold | `tests/unit/test_scan_fixtures.py` | pass |
 | UT-26 | Fast flow check of the importer agrees with the JSON schema: never accepts what the schema rejects, same rejection reason | NFR01, F01 | all checks hold | `tests/unit/test_importer_fast_validation.py` | pass |
+| UT-27 | Importer from start to end with a fake broker: topic and key of every message, dead letter, summary line, exit codes, replay, PCAP | F01, F10, F15, SEC-02 | all checks hold | `tests/unit/test_importer_main.py` | pass |
 
 ### Integration tests (IT)
 
@@ -419,9 +420,9 @@ which the test is planned. Automated tests carry their ID in the docstring.
 | IT-01 | API health | F11 | `status: ok`, DB reachable | `tests/integration/test_stack.py` | pass |
 | IT-02 | Port scan flows sent to the broker | F04, F06, F10, F11 | detection visible in the API within 40 s | `tests/integration/test_stack.py` | pass |
 | IT-03 | PCAP import | F01, F02, F10 | flows on the broker and stored with `source = pcap` | `tests/integration/test_import.py` | pass |
-| IT-04 | One sample of every attack class from the labelled dataset | F04, F06 | the expected detection type end to end | procedure: [dataset doc, section 10](../ArchitectureDocument/dataset/README.md) | done: 2 of 3 classes detected, see dataset doc 10.5 |
+| IT-04 | One sample of every attack class from the labelled dataset | F04, F06 | the expected detection type end to end | procedure: [dataset doc, section 10](../ArchitectureDocument/dataset/README.md) | done: 2 of 3 classes detected, re-run after the converter fix in dataset doc 10.6 |
 | IT-05 | Same PCAP imported twice | F10, NFR04 | no duplicate flows | `tests/integration/test_import.py` | pass |
-| IT-06 | Follow one trace_id | F15, NFR08 | found in the logs of every service and in the detection | | week 3 |
+| IT-06 | Follow one trace_id | F15, NFR08 | the trace_id of a flow from an imported file is found in the stored flow, in the processor log line of the detection, in the stored detection and in the API (details and flows of the detection) | `tests/integration/test_trace_id.py` | pass |
 | IT-07 | Stored detection | F08, F09 | type, severity, confidence, time, source, destination, ID, features and window present | | week 6 |
 | IT-08 | Alert created from a detection | F17 | alert with status `new` in the alert list, linked to its detection | | week 6 |
 | IT-09 | Port scan file (PCAP and flow file, a new attacker address in every run) through the stack | F01, F04, F06, F10 | flows stored with their source; a `port_scan` detection for the attacker within 90 s | `tests/integration/test_e2e_import.py` | pass |

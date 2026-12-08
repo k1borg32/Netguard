@@ -61,6 +61,9 @@ them as `suspicious_pattern`. CIC-IDS2017 has **no ground truth for
 - **Direction:** CICFlowMeter names the sender of the first packet "source", so a reply of the victim can be
   recorded server -> client. Attack flows from the victim network (192.168.10.x) to 172.16.0.1 are turned around
   (addresses and ports swapped), so the attacker is always the source, as in the manifests.
+- **Normal flows from a service port** (source port below 1024, destination port 1024 or higher) are server replies
+  recorded the same way. They are turned around too, so the client is the source. Without this a busy server looks
+  like a scanner: it "connects" to thousands of client ports (false alarms, DQ-02).
 - **Label noise:** a few labels in the source are known to be inconsistent;
   they are taken as they are.
 
@@ -153,6 +156,27 @@ Four slices went through the stack with 0 rejected flows. Precision, recall and 
 | dos | `dos-001`, first 120 s | missed: peak 180 flows/s and 1,884 packets/s, the rule needs 500 connections/s or 20,000 packets/s; one source (NAT), so the DDoS check (10 or more sources) cannot apply |
 
 The misses come from the detection thresholds, not from the import.
+
+### 10.6 IT-04 re-run after the converter fix (2026-11-29)
+
+The slices were cut again from the converted files after normal server replies were turned around (section 5). Result:
+
+| Slice | Detected | False alarms |
+|---|---|---|
+| port_scan, `port_scan-003` | missed (at most 5 ports in 10 s, the rule needs 100) | 3 `suspicious_pattern` |
+| brute_force, `brute_force-001`, first 300 s | found: P 1.00, R 1.00, F1 1.00 (4 detections) | 11: 5 `dos`, 6 `suspicious_pattern` (18 per 10 min) |
+| dos, `dos-001`, first 120 s | missed (see 10.5) | 1 `suspicious_pattern` |
+
+All false alarms come from internal clients (192.168.10.8, .9, .14, .15, .16, .51) that browse the internet. No false
+`port_scan` or `brute_force` alarm is left. The remaining causes are in the detection rules, not in the data:
+
+- `suspicious_pattern` fires when a host contacts 50 or more hosts it has not contacted in the last 600 s. A web browser
+  reaches that on its own (52 to 173 new hosts in 60 s, mostly CDNs).
+- `dos` fires on single flows of 35,000 to 400,000 packets (for example a download from 13.107.4.50) because the packets
+  of a flow are counted in the second where the flow starts, not spread over its duration.
+
+Both are reported to the detection owner. The DQ-02 target (no HIGH or CRITICAL, at most 2 alerts per 10 min) is not met
+yet.
 
 ## 11. Import speed on large files (PT-07)
 

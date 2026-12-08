@@ -40,6 +40,21 @@ anyway, the UI only hides buttons that would fail.
 | ![History](wireframes/05-history.svg) | ![Flows](wireframes/06-flows.svg) |
 | ![Settings](wireframes/07-settings.svg) | |
 
+The screens as built (week 9: a flow file with all five attack classes replayed in real time, plus background traffic
+from the load generator) are in [Docs/TestReport/screenshots](../../TestReport/screenshots/):
+
+| Screen | Screenshot |
+|---|---|
+| Login | [01-login.png](../../TestReport/screenshots/01-login.png) |
+| Overview | [02-overview.png](../../TestReport/screenshots/02-overview.png), phone width [10-overview-phone.png](../../TestReport/screenshots/10-overview-phone.png) |
+| Alerts | [03-alerts.png](../../TestReport/screenshots/03-alerts.png) |
+| Alert details (port scan) | [04-alert-details.png](../../TestReport/screenshots/04-alert-details.png) |
+| History | [05-history.png](../../TestReport/screenshots/05-history.png) |
+| Detection details (brute force) | [06-detection-details.png](../../TestReport/screenshots/06-detection-details.png) |
+| Flows | [07-flows.png](../../TestReport/screenshots/07-flows.png) |
+| Flow details | [08-flow-details.png](../../TestReport/screenshots/08-flow-details.png) |
+| Settings (editing a configuration) | [09-settings.png](../../TestReport/screenshots/09-settings.png) |
+
 ## 3. Technology
 
 | Concern | Choice | Why |
@@ -131,8 +146,8 @@ a growing delay, keeps the last rows on screen with a "the last refresh failed: 
 back to normal on the next successful poll.
 
 The largest request is the Overview's latest 500 detections (about 690 bytes per detection, so up to 345 KB per
-5 s once there are 500 detections). The counts by type in `GET /dashboard/summary` (gap G2) would replace it with
-a few bytes; until then it is the request to include in the API load test. The k6 test (PT-05) polls the alert list
+5 s once there are 500 detections). The counts by type in `GET /dashboard/summary` (gap G2) are now available. Switching the UI to these
+aggregates would replace the large counting request with a small response; until then include it in the API load test. The k6 test (PT-05) polls the alert list
 every 2 s per virtual user, more often than the dashboard does.
 
 ### 4.3 Time ranges
@@ -213,7 +228,7 @@ The review was done in week 2. State after PR #50 and the detection engine (#62)
 | Gap | What | State |
 |---|---|---|
 | G1 | Time-series endpoint for the trend charts | Done, see below |
-| G2 | Open alerts and counts by type and severity in the summary | Open, nice to have: the UI gets them from `GET /alerts` and the latest 500 detections, which is the largest dashboard request (see 4.2) |
+| G2 | Open alerts and counts by type and severity in the summary | Partially implemented: summary returns both detection breakdowns. The UI still uses the latest 500 detections (see 4.2); switching it to the aggregates and adding open-alert counts remain follow-ups. |
 | G3 | Detection fields in the alert list items | Done, see below |
 | G4 | Something has to create alerts | Done: the engine decides (`alerts` in `config/detection.yaml`: MEDIUM and above, `unknown` from HIGH, one alert per type/source/destination per 5 min) and the persister writes the alert with the detection |
 | G5 | Filters and paging on `GET /detections` | Done |
@@ -252,6 +267,13 @@ one SQL statement over `[start_time, end_time)`; the four severity counts sum to
 `detections_count`. The earlier proposal's per-bucket `packets` and `bytes` are not part of the response. The
 "Flows/s" card can use `flows_count` divided by the bucket length of the last full bucket. A 15-minute live chart
 can use `10s`, `30s` or `1m` buckets.
+
+**G2 - More numbers in the summary (partially implemented).** `GET /dashboard/summary` returns
+`detections_by_type` and `detections_by_severity` for the same `[start_time, end_time)` range,
+without a 500-record limit. All severity keys are present, including zeros; absent types are omitted.
+The dashboard can use these aggregates instead of fetching 500 detections for counting;
+its latest-detections table still needs a small list request. `open_alert_count` (status NEW)
+remains a separate follow-up.
 
 **G3 - Detection fields in the alert list (implemented).** `GET /alerts` items include the alert fields and a nested
 `detection` summary (`type`, `severity`, `confidence`, `src_ip`, `dst_ip`, `protocol`) from the existing join, avoiding
@@ -322,7 +344,10 @@ Checked with axe-core on all nine screens with real data: no violations.
   with its evidence and acknowledge, ST-04 History and Flows filters, ST-05 the Overview updates while new flows
   arrive, SEC-08 HTML in a stored detection and in a configuration shown as text. ST-03 (a PCAP import shown on the
   dashboard) is not automated; IT-09 checks the PCAP import up to the stored detection.
-- **Security**: `npm audit` in the week 9 scans (issue #17), ZAP baseline against the dashboard (SEC-12).
+- **Security**: `npm audit` (week 9, #39): on `main` one high finding, `react-router` 8.5.0 (GHSA-2rq8-3rm6-2w8f and
+  GHSA-qhgm-jj2j-75wj). Both are in server-side rendering and its data loading, which the dashboard doesn't use: it is a
+  client-side app served as static files. Fixed anyway by `react-router` 8.5.3 in #81; with it `npm audit` reports
+  0 vulnerabilities. ZAP baseline against the dashboard is SEC-12 (#17).
 
 ## 9. Plan
 
@@ -335,9 +360,9 @@ The dashboard part of the [work schedule](../../WorkSchedule/README.md):
 | 5 | Alerts list with filters, alert details with evidence, acknowledge (#35) | done |
 | 6 | History and Flows screens (#36) | done |
 | 7 | Settings: detection thresholds (#37) | done |
-| 7 | Playwright end-to-end tests with M5 (#14) | planned |
-| 8 | Loading, error and empty states, accessibility, check under API load (#38) | in review |
-| 9-10 | `npm audit`, screenshots for the test report and the demo, bug fixes (#39) | planned |
+| 7 | Playwright end-to-end tests with M5 (#14): setup and CI by M5 (#81), dashboard scenarios by M4 | in review |
+| 8 | Loading, error and empty states, accessibility, check under API load (#38) | done |
+| 9-10 | `npm audit`, screenshots for the test report and the demo (#39); Overview counts from the summary (G2) | in review |
 
 ## 10. Open questions
 
