@@ -1,4 +1,4 @@
-"""Security checks over every route of the API (test plan SEC-03 to SEC-06, NFR06).
+"""Security checks over every route of the API (test plan SEC-03 to SEC-07, NFR06).
 
 The endpoint test files check authentication for their own routes. These tests go over all routes at once, so a new
 route without a token check, or a query parameter that reaches the database unchecked, shows up here.
@@ -52,15 +52,6 @@ ADMIN_ONLY = [
 ]
 REFRESH_TOKEN_ROUTES = {("POST", "/api/v1/auth/refresh"), ("POST", "/api/v1/auth/logout")}
 
-# The detection routes answer without a token for now ("No token needed for now" in their description), a defect in
-# the test report. strict: when they get a token check these tests pass and the mark has to go.
-OPEN_FOR_NOW = {
-    ("GET", "/api/v1/detections"),
-    ("GET", "/api/v1/detections/{id}"),
-    ("GET", "/api/v1/detections/{id}/flows"),
-}
-OPEN_FOR_NOW_MARK = pytest.mark.xfail(strict=True, reason="detection routes don't check the token yet")
-
 BODIES = {
     ("POST", "/api/v1/auth/register"): {"username": "new-user", "password": "new-password-12345"},
     ("POST", "/api/v1/detection-configurations"): {
@@ -79,11 +70,8 @@ QUERIES = {
 }
 
 
-def routes(names, marked=OPEN_FOR_NOW):
-    return [
-        pytest.param(method, path, marks=OPEN_FOR_NOW_MARK if (method, path) in marked else (), id=f"{method} {path}")
-        for method, path in names
-    ]
+def routes(names):
+    return [pytest.param(method, path, id=f"{method} {path}") for method, path in names]
 
 
 def send(client, method, path, token=None, record_id=None):
@@ -205,6 +193,27 @@ def test_user_cannot_become_admin_by_editing_the_token(client, db, accounts) -> 
     )
     assert response.status_code == 401, response.text
     assert table_state(db) == before
+
+
+def test_password_guessing_is_limited(client, accounts) -> None:
+    """SEC-07: 10 logins per minute from one address, then 429 with Retry-After, even with the right password.
+    The fixture already logged in twice."""
+    for _ in range(8):
+        response = client.post("/api/v1/auth/login", json={"username": "sec-user", "password": "wrong-password-123"})
+        assert response.status_code == 401, response.text
+    response = client.post("/api/v1/auth/login", json={"username": "sec-user", "password": PASSWORD})
+    assert response.status_code == 429, response.text
+    assert int(response.headers["retry-after"]) > 0
+
+
+def test_requests_of_one_user_are_limited(client, accounts) -> None:
+    """SEC-07: 120 requests per minute per user, the next one gets 429 with Retry-After."""
+    headers = {"Authorization": f"Bearer {accounts['user'][1]['access_token']}"}
+    for _ in range(120):
+        assert client.get("/api/v1/auth/me", headers=headers).status_code == 200
+    response = client.get("/api/v1/auth/me", headers=headers)
+    assert response.status_code == 429, response.text
+    assert int(response.headers["retry-after"]) > 0
 
 
 INJECTIONS = [

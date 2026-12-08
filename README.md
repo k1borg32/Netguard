@@ -4,12 +4,12 @@ Defensive, lab-only platform: imports PCAP and flow files, processes them as a s
 detects and classifies anomalies (rules + statistical method), stores results, and shows them in an API and dashboard.
 **No real networks, no real attacks, no production data.**
 
-> Status: week 4 (mid-term). PCAP and flow files, also the CIC-IDS2017 dataset converted to our flow format, go
-> through the importer into the stream processor. It keeps 1, 10 and 60 s windows per source and runs four detection
-> rules and a z-score method; detections and alerts are stored. The API has login, detections, flows, alerts, the
-> dashboard summary and time series and the detection configuration; the dashboard has login and the overview.
-> Detection quality on the labelled data, threshold tuning and the other dashboard pages follow the
-> [work schedule](Docs/WorkSchedule/README.md).
+> Status: week 9 (final presentation, 2026-12-09). PCAP and flow files, also the CIC-IDS2017 dataset converted to our
+> flow format, go through the importer into the stream processor. It keeps 1, 10 and 60 s windows per source and runs
+> four detection rules and a z-score method; flows, detections and alerts are stored. The API has login with two roles
+> and rate limits, detections, flows, alerts, the dashboard summary and time series and the detection configuration.
+> The dashboard has the overview, alerts with details and acknowledge, history, flows and settings. Test results and
+> what is still open: [test report](Docs/TestReport/README.md), section 6.
 
 ## Architecture
 

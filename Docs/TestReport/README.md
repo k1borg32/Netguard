@@ -1,7 +1,7 @@
 # NetGuard - Test Report
 
-Started in week 4 (2026-11-03) with the first performance baseline, updated after every test campaign. Owner: Vlad
-(M5). What we test and why is in the [test plan](../TestPlan/README.md); this report has the results. The status of
+Started in week 4 (2026-11-03) with the first performance baseline, updated after every test campaign, last on
+2026-12-08 (section 6). Owner: Vlad (M5). What we test and why is in the [test plan](../TestPlan/README.md); this report has the results. The status of
 every test case is also in the test plan, section 12.
 
 ## 1. Automated tests on `main`
@@ -403,7 +403,8 @@ main at `c5207ab` (after #74, #75 and #76) with the new tests.
     endpoints, 190 requests, with one stored row in every table, so a filter turned into "always true" would return it
 - New `tests/integration/test_trace.py` (IT-06): a port scan sent to the broker, every flow with its own trace id,
   then the detection in the database, in the API and in the service logs. Run with the other full-stack tests on a
-  fresh stack: 17 passed.
+  fresh stack: 17 passed. In week 9 it was replaced by `tests/integration/test_trace_id.py` from #83, which does the
+  same with an imported file (section 6).
 
 ### 4.2 Test cases
 
@@ -419,7 +420,7 @@ main at `c5207ab` (after #74, #75 and #76) with the new tests.
 | SEC-05 | tampered or expired token | 401 | 401 for all 4 bad tokens on the 16 routes that check the token, also for the user with the admin's id | pass | the 3 detection routes don't check tokens (SEC-03) |
 | SEC-06 | injection strings in query parameters | 422 or empty result, no 500, no SQL error | 190 requests: only 422 or empty results, no database text in any response, tables intact | pass | `test_security.py` |
 | SEC-07 | too many requests from one client | 429 after the limit | the API has no rate limiting | blocked | M3, test when the limit exists |
-| IT-06 | follow one trace id | in the logs of every service and in the detection | in the detection (database and API) and in the processor's detection log line; the persister logs only "batch written", without trace ids | partly | that check is marked as expected to fail in `test_trace.py` |
+| IT-06 | follow one trace id | in the logs of every service and in the detection | in the detection (database and API) and in the processor's detection log line; the persister logs only "batch written", without trace ids | partly | that check was marked as expected to fail; pass since #82 (section 6) |
 
 ### 4.3 What it shows
 
@@ -455,7 +456,52 @@ main at `c5207ab` (after #74, #75 and #76) with the new tests.
 | week 5, detection quality | a fast port scan also fires the DoS rule | 176 wrong DoS detections next to the port scan (DQ-01) | open (M2) |
 | week 5, detection quality | the z-score method compares raw bytes and packets with the history of a source | about 200 false detections per hour on normal traffic, most of them HIGH/CRITICAL (DQ-02) | open (M2) |
 | week 5, CIC-IDS2017 data | some flows are recorded server -> client | false port scan on normal traffic, the DDoS also seen from the victim (DQ-01) | to decide (M1, M5) |
-| week 6, API tests | the detection list, details and flows answer without a token | anyone who reaches the API reads detections with their IP addresses (SEC-03) | open (M3) |
-| week 6, API tests | no rate limiting in the API | SEC-07 blocked; nothing limits repeated requests, for example password guessing on the login | open (M3) |
-| week 6, IT-06 | the persister logs whole batches without trace ids | `make trace` doesn't show where a detection was stored (F15) | open (M3) |
+| week 6, API tests | the detection list, details and flows answer without a token | anyone who reaches the API reads detections with their IP addresses (SEC-03) | fixed in #82, SEC-03 passes |
+| week 6, API tests | no rate limiting in the API | SEC-07 blocked; nothing limits repeated requests, for example password guessing on the login | fixed in #82, SEC-07 passes |
+| week 6, IT-06 | the persister logs whole batches without trace ids | `make trace` doesn't show where a detection was stored (F15) | fixed in #82, checked by IT-06 |
 | week 6, API-07 | a threshold changed through the API is stored but not used, the processor reads only `detection.yaml` at start-up | thresholds can't be changed at runtime yet (F16) | open (M2) |
+| week 9, SEC-07 | the rate limiter of #82 never counted a request: in FastAPI 0.143 a route inside a nested router has only its own part of the path (`/login`), so the check for `/api/v1/` returned early | no protection against password guessing or request floods, although the limits were configured | fixed in #82 (the request path is used), SEC-07 passes |
+| week 9, npm audit | react-router 8.5.0 has two high advisories (GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj) | both are in server rendering and the turbo-stream decoder, which the dashboard doesn't use | updated to 8.5.3 (#81) |
+
+## 6. Re-test after the last pull requests (week 9)
+
+On 2026-12-08 the four open pull requests (#78, #81, #82, #83) were merged together on a local branch on top of main
+(`fae5ceb`), with the fixes below, and every suite was run on the laptop of 2.1. The full stack ran as its own
+Compose project on a fresh database.
+
+| Suite | Where | Tests | Result |
+|---|---|---|---|
+| Unit | `tests/unit`, `services/api/tests/unit` | 340 (2 skipped) | pass, 66 % line coverage |
+| API integration (own TimescaleDB in Docker) | `services/api/tests/integration` | 458 | pass |
+| Full stack | `pytest -m stack` | 15 | pass |
+| Kill 1 of 2 processors, then the port scan tests again (RT-01 smoke) | as the CI step | 3 | pass |
+| Dashboard components | `services/dashboard/src` | 78 | pass |
+| Dashboard end to end (ST-02, first part) | `services/dashboard/e2e` (Playwright) | 1 | pass |
+| Dependency audit (SEC-10) | pip-audit on the 5 service requirement files, npm audit | | nothing left after react-router 8.5.3 |
+
+### 6.1 What changed
+
+- **SEC-03 and SEC-05 pass** on all 19 protected routes: the detection list, details and flows check the token since
+  #82, so the expected-to-fail marks in `test_security.py` are removed.
+- **SEC-07 failed first.** #82 added the limits, but the two new tests still got 200 after the limit. The limiter
+  checks that the path starts with `/api/v1/`, and in FastAPI 0.143 the route of a nested router only has its own
+  part of the path (`/login`), so it returned before counting anything, on every route. With the request path it
+  works: 429 with `Retry-After` after 10 logins per minute from one address (also with the right password) and after
+  120 requests per minute of one user. The bug was not visible in CI because no test sent more requests than the limit.
+- **IT-06 passes with the persister step.** The "batch written" line of the persister has the trace ids of its flows
+  (#82), so the test now also finds the trace id there. It replaces `tests/integration/test_trace.py` from week 6; it
+  logs in with `API_ACCESS_TOKEN` like IT-02.
+- **SEC-10:** pip-audit found nothing. npm audit found the two react-router advisories of section 5; the dashboard is
+  a client-side app without server rendering, so they don't affect it, but the update is a patch release.
+- R5 is closed: the persister reconnects after the database connection drops (#82).
+
+### 6.2 Still open at the end of the project
+
+- Detection quality: DQ-01 and DQ-02 fail as in section 3. The tuning proposals of 3.6 were not implemented.
+- API-07 / F16: thresholds changed through the API are stored, but the processor only reads `config/detection.yaml`.
+- Late flows (2.3, R14) and the persister crash on a malformed message (RT-06).
+- Not run: the performance ladder above 5,000 flows/s and with 3 processors (PT-03 to PT-05), the resilience
+  scenarios RT-02 to RT-07, SEC-08 (HTML in detection fields), SEC-12 (OWASP ZAP), the Playwright scenarios ST-03 to
+  ST-05. Only RT-01 runs, as the kill-one smoke in CI.
+- With the limiter working, one user gets about 50 requests per minute from an open overview page (4 requests every
+  5 s), so more than two dashboard tabs of the same user can reach the limit of 120.
