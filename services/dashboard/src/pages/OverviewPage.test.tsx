@@ -16,7 +16,16 @@ function renderOverview(detections: Partial<Detection>[], flowCount = 182430) {
     vi.fn(async (url: string) => {
       requests.push(url)
       if (url.startsWith('/api/v1/dashboard/summary')) {
-        return json({ flow_count: flowCount, detection_count: 37, alert_count: 9 })
+        // Like the API: counts by type over the whole range, all four severities
+        const byType: Record<string, number> = {}
+        for (const d of detections) byType[d.type ?? 'unknown'] = (byType[d.type ?? 'unknown'] ?? 0) + 1
+        return json({
+          flow_count: flowCount,
+          detection_count: 37,
+          alert_count: 9,
+          detections_by_type: byType,
+          detections_by_severity: { LOW: 0, MEDIUM: 0, HIGH: detections.length, CRITICAL: 0 },
+        })
       }
       if (url.startsWith('/api/v1/dashboard/timeseries')) {
         return json({ start_time: 'a', end_time: 'b', interval: '30s', data: [] })
@@ -25,7 +34,7 @@ function renderOverview(detections: Partial<Detection>[], flowCount = 182430) {
         return json({ items: [], total: 4, page: 1, page_size: 1, total_pages: 4, has_next: true, has_previous: false })
       }
       if (url.startsWith('/api/v1/detections')) {
-        return json({ items: detections, total: detections.length, page: 1, page_size: 500 })
+        return json({ items: detections, total: detections.length, page: 1, page_size: 8 })
       }
       throw new Error(`unexpected request ${url}`)
     }),
@@ -89,6 +98,13 @@ describe('OverviewPage', () => {
     expect(series).toContain('start_time=')
     expect(series).toContain('end_time=')
     expect(series).toContain('interval=30s')
+  })
+
+  it('takes the counts by type from the summary and asks for only the 8 latest detections (G2)', async () => {
+    renderOverview([base])
+    await screen.findByRole('table')
+    expect(requests.some((u) => u.startsWith('/api/v1/detections') && u.includes('page_size=8'))).toBe(true)
+    expect(requests.some((u) => u.includes('page_size=500'))).toBe(false)
   })
 
   it('lists every detection class with its count', async () => {

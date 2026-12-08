@@ -14,6 +14,7 @@ import { getRange, RANGES, rangeToTimes, type RangeId } from '../lib/timeRange'
 import { usePageTitle } from '../lib/usePageTitle'
 
 const REFRESH_MS = 5_000
+const LATEST_ROWS = 8
 
 export function OverviewPage() {
   const [rangeId, setRangeId] = useState<RangeId>('15m')
@@ -40,13 +41,10 @@ export function OverviewPage() {
   })
   const detections = useQuery({
     queryKey: ['detections', 'latest'],
-    queryFn: () => getLatestDetections(500),
+    queryFn: () => getLatestDetections(LATEST_ROWS),
     refetchInterval: REFRESH_MS,
   })
 
-  // The breakdown by type ends at the time of the last fetch, so it moves with every refresh.
-  const start = detections.dataUpdatedAt - range.seconds * 1000
-  const inRange = (detections.data ?? []).filter((d) => Date.parse(d.created_at) >= start)
   const s = summary.data
 
   return (
@@ -102,8 +100,8 @@ export function OverviewPage() {
 
         <section className="card">
           <h2>Detections by type</h2>
-          <TypeBreakdown types={inRange.map((d) => d.type)} />
-          <p className="muted small">From the latest 500 detections, {range.label.toLowerCase()}.</p>
+          <TypeBreakdown counts={s?.detections_by_type ?? {}} />
+          <p className="muted small">All detections, {range.label.toLowerCase()}.</p>
         </section>
 
         <section className="card">
@@ -133,7 +131,7 @@ export function OverviewPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {detections.data.slice(0, 8).map((d) => (
+                  {detections.data.slice(0, LATEST_ROWS).map((d) => (
                     <tr key={d.detection_id} title={d.explanation ?? undefined}>
                       <td>{formatTime(d.created_at)}</td>
                       <td>
