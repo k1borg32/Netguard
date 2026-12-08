@@ -43,14 +43,18 @@ def eventually(read, timeout=TIMEOUT_S):
 
 
 def api_get(path: str) -> dict:
-    with urllib.request.urlopen(API + path, timeout=10) as response:
+    """The detection routes need a token since #82, the same one as IT-02 (API_ACCESS_TOKEN)."""
+    token = os.getenv("API_ACCESS_TOKEN")
+    assert token, "Set API_ACCESS_TOKEN to a valid access token for the running API."
+    request = urllib.request.Request(API + path, headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(request, timeout=10) as response:
         return json.loads(response.read())
 
 
-def processor_detection_log(detection_id: str) -> dict | None:
-    """The processor's log line "detection" for this detection, or None."""
+def log_entries(service: str) -> list[dict]:
+    """The JSON log lines of one service from the last 30 minutes."""
     out = subprocess.run(
-        ["docker", "compose", "logs", "--no-log-prefix", "--since", "30m", "processor"],
+        ["docker", "compose", "logs", "--no-log-prefix", "--since", "30m", service],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -59,20 +63,36 @@ def processor_detection_log(detection_id: str) -> dict | None:
         timeout=60,
         check=False,
     )
+    entries = []
     for line in out.stdout.splitlines():
         if not line.startswith("{"):
             continue
         try:
-            entry = json.loads(line)
+            entries.append(json.loads(line))
         except ValueError:
             continue
+    return entries
+
+
+def processor_detection_log(detection_id: str) -> dict | None:
+    """The processor's log line "detection" for this detection, or None."""
+    for entry in log_entries("processor"):
         if entry.get("msg") == "detection" and entry.get("detection_id") == detection_id:
             return entry
     return None
 
 
+def persister_batch_log(trace_id: str) -> dict | None:
+    """The persister's "batch written" line whose trace_ids contain this trace_id (since #82), or None."""
+    for entry in log_entries("persister"):
+        if entry.get("msg") == "batch written" and trace_id in entry.get("trace_ids", []):
+            return entry
+    return None
+
+
 def test_trace_id_follows_a_flow_from_the_file_to_the_detection(run_importer, import_dir, stack_db):
-    """IT-06: the trace_id of a flow is found in the stored flow, the processor log, the detection and the API."""
+    """IT-06: the trace_id of a flow is found in the stored flow, the processor and persister logs, the detection and
+    the API."""
     attacker = new_attacker()
     file = import_dir / f"trace-{uuid.uuid4().hex[:8]}.csv"  # flow_id comes from the file name: a new name in every run
     fixtures.write_csv(file, attacker)
@@ -93,6 +113,8 @@ def test_trace_id_follows_a_flow_from_the_file_to_the_detection(run_importer, im
     log_line = eventually(lambda: processor_detection_log(detection_id), timeout=30)
     assert log_line, "no log line of the detection in the processor"
     assert log_line["trace_id"] == trace_id
+
+    assert eventually(lambda: persister_batch_log(trace_id), timeout=30), "no persister log line with the trace_id"
 
     details = api_get(f"/api/v1/detections/{detection_id}")
     assert trace_id in details["trace_ids"]
