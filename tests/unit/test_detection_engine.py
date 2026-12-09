@@ -12,7 +12,38 @@ from detection_engine.scoring import confidence_for, severity_for
 from netguard_common import validate_detection
 
 T0 = 1_760_000_040.0  # aligned to a 60 s boundary
-RAW = yaml.safe_load((Path(__file__).resolve().parents[2] / "config" / "detection.yaml").read_text())
+SHIPPED = yaml.safe_load((Path(__file__).resolve().parents[2] / "config" / "detection.yaml").read_text())
+
+# The tests below check how the engine works (windows, escalation, alerts), not the tuned values, so they keep the
+# thresholds they were written for. The shipped values are checked in test_shipped_thresholds_week6.
+RAW = copy.deepcopy(SHIPPED)
+RAW["rules"]["dos"].update(window_s=1, packets_to_target_threshold=20000)
+RAW["rules"]["suspicious_pattern"]["new_dst_ips_threshold"] = 50
+RAW["grace_s"] = 1.0
+
+
+def test_shipped_thresholds_week6():
+    """DQ-04: the values chosen from the threshold sweep (Docs/TestReport 3.4) are the ones that ship."""
+    c = parse_config(SHIPPED)
+    assert c.port_scan.unique_dst_ports_threshold == 100
+    assert (c.dos.window_s, c.dos.connections_to_target_threshold, c.dos.packets_to_target_threshold) == (
+        10,
+        500,
+        200_000,
+    )
+    assert c.suspicious_pattern.new_dst_ips_threshold == 200
+    assert c.brute_force.attempts_same_service_threshold == 50
+    assert c.grace_s == 5.0  # week 8
+
+
+def test_late_flow_within_grace_is_kept():
+    """Week 8 (R14): during an import two partitions can be a few seconds apart in flow time. A flow 4 s behind
+    its source's clock still lands in its window with the shipped grace of 5 s; with 1 s it was dropped."""
+    for grace, late in ((5.0, 0), (1.0, 1)):
+        e = DetectionEngine(cfg(grace_s=grace))
+        e.add(flow(T0 + 14), T0 + 14)
+        e.add(flow(T0 + 9.5), T0 + 14)  # its 1 s window ended at T0 + 10
+        assert e.stats()["late_flows"] == late
 
 
 def cfg(**changes):
@@ -194,6 +225,26 @@ def test_suspicious_pattern_ignores_known_hosts():
     assert "suspicious_pattern" not in types(again)
 
 
+def test_fast_port_scan_is_not_also_a_dos():
+    """Week 7 (DQ-01): 600 ports of one host in half a second cross both the port scan and the DoS threshold;
+    it is reported once, as the port scan. A flood without the many ports is still a DoS."""
+    scan = [flow(T0 + 0.5 + i / 2000, dport=1 + i) for i in range(600)]
+    assert types(run(DetectionEngine(cfg()), scan, until=T0 + 12)) == ["port_scan"]
+    flood = [flow(T0 + 0.5 + i / 2000) for i in range(600)]
+    assert types(run(DetectionEngine(cfg()), flood, until=T0 + 12)) == ["dos"]
+
+
+def test_dos_packets_of_a_long_flow_are_spread_over_its_duration():
+    """Week 7 (DQ-02): a 2-minute download with 511,681 packets (the Monday case) counts only the packets of its
+    first second in the 1 s DoS window, so it is no DoS. The same packets in a 10 ms flow are."""
+    download = flow(T0 + 0.5, packets=511_681)
+    download["duration_ms"] = 120_000.0
+    assert "dos" not in types(run(DetectionEngine(cfg()), [download], until=T0 + 12))
+    burst = flow(T0 + 0.5, packets=511_681)
+    (dos,) = [d for d in run(DetectionEngine(cfg()), [burst], until=T0 + 12) if d["type"] == "dos"]
+    assert dos["features"]["packets"] == 511_681
+
+
 # ---- statistical method (F07) ----
 
 
@@ -244,6 +295,57 @@ def test_rule_wins_over_statistical():
     steady(e, 10)
     scan = [flow(T0 + 601, dport=p) for p in range(1, 201)]
     assert types(run(e, scan, until=T0 + 661.5)) == ["port_scan"]
+
+
+def bursty(e, windows, src="10.0.0.5"):
+    """A workstation that is busy every other minute and quiet in between (quiet windows count as zero)."""
+    for k in range(0, windows, 2):
+        ws = T0 + 60 * k
+        run(e, [flow(ws + i * 2, src=src) for i in range(30)], until=ws + 121.5)
+
+
+@pytest.mark.parametrize("log_volume,expected", [(True, []), (False, ["abnormal_traffic"])])
+def test_one_large_transfer_of_a_bursty_source(log_volume, expected):
+    """Week 7 (DQ-02): one 1.5 MB transfer in a minute of a workstation that usually moves 15 kB or nothing.
+    On raw bytes that is a z-score of about 200 (the false alarms of the Monday file), on log(1 + bytes) about 2."""
+    e = DetectionEngine(cfg(**{"statistical.log_volume": log_volume}))
+    bursty(e, 10)
+    minute = [flow(T0 + 600 + i * 2) for i in range(30)]
+    minute[0]["bytes"] = 1_500_000
+    assert types(run(e, minute, until=T0 + 661.5)) == expected
+
+
+@pytest.mark.parametrize("min_increase,expected", [(2.0, []), (0.0, ["unknown"])])
+def test_minimum_increase(min_increase, expected):
+    """Week 7: 140 ports where there are always 100 is z = 4, but only 1.4x the usual level, so not abnormal."""
+    e = DetectionEngine(cfg(**{"statistical.min_increase_ratio": min_increase}))
+    for k in range(10):
+        ws = T0 + 60 * k
+        run(e, [flow(ws + i * 0.6, dport=1 + i) for i in range(100)], until=ws + 61.5)
+    odd = [flow(T0 + 600 + i * 0.42, dport=1 + i) for i in range(140)]
+    assert types(run(e, odd, until=T0 + 661.5)) == expected
+
+
+def test_statistical_detection_says_its_scale():
+    e = DetectionEngine(cfg())
+    steady(e, 10)
+    (ab,) = [d for d in run(e, [flow(T0 + 600 + i * 0.15) for i in range(400)], until=T0 + 661.5)]
+    assert ab["features"]["zscore_scale"] == "log" and ab["features"]["increase"] >= 2.0
+    assert "log(1 + value)" in ab["explanation"]
+
+
+def test_both_methods_when_rules_first_is_off():
+    """Week 9 (spec 9.2 comparison): with skip_when_rule_fired off the z-score also reports the windows a rule
+    explained, so both methods can be measured on the same attack. The window is still not learned."""
+    e = DetectionEngine(cfg(**{"statistical.skip_when_rule_fired": False}))
+    steady(e, 10)
+    scan = [flow(T0 + 601 + i / 100, dport=p) for i, p in enumerate(range(1, 401))]
+    dets = run(e, scan, until=T0 + 661.5)
+    assert sorted({(d["type"], d["method"]) for d in dets}) == [
+        ("abnormal_traffic", "statistical"),
+        ("port_scan", "rule"),
+    ]
+    assert len(e.zscore.baselines["10.0.0.5"].history) == 10  # the scan minute was not learned
 
 
 def test_history_restarts_after_long_silence():
@@ -303,6 +405,9 @@ def test_repo_config_is_valid():
         ({"windows_s": [1, 10]}, "F05"),
         ({"severity.HIGH": 1.2}, "increase"),
         ({"statistical.method": "isolation_forest"}, "only 'zscore'"),
+        ({"statistical.log_volume": "yes"}, "true or false"),
+        ({"statistical.skip_when_rule_fired": 1}, "true or false"),
+        ({"statistical.min_increase_ratio": -1}, "must be >= 0"),
         ({"statistical.min_baseline_windows": 11}, "don't fit"),
         ({"alerts.min_severity": "SEVERE"}, "alerts.min_severity"),
         ({"alerts.min_severity_by_type": {"portscan": "HIGH"}}, "unknown detection type"),

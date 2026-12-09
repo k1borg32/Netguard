@@ -1,20 +1,25 @@
 # Default detection parameters (project spec 4.4: thresholds and parameters must be configurable).
-# Owner: Member 2. Values below are first estimates - tune them on the labelled dataset in week 5
-# (threshold sweep, test case DQ-04 in Docs/TestPlan).
+# Owner: Member 2. Tuned in week 6 on CIC-IDS2017 with tests/quality/sweep.py (DQ-04, Docs/TestReport 3.4);
+# each changed value says which result it comes from.
+# Final for the project (week 10); what the values can't do: Docs/ArchitectureDocument/detection/README.md section 15.
 # The processor checks this file at start-up and refuses to start on a missing or invalid value (UT-17).
 # Design: Docs/ArchitectureDocument/detection/README.md
 
 windows_s: [1, 10, 60]     # F05; every window_s below must be one of these
-grace_s: 1.0               # a window closes this long (flow time) after its end, to wait for slightly late flows
+grace_s: 5.0               # a window closes this long (flow time) after its end, to wait for slightly late flows.
+                           # W8: 1 s dropped 0.3-1.3 % of the flows as late during an import (R14, TestReport 3.5 point 6);
+                           # rules still fire early, only the statistical method and window closing wait 4 s longer
 
 rules:                     # F06 / spec 9.1, method "rule"; a rule fires when observed >= threshold in its window
   port_scan:               # one source -> many different destination ports
     window_s: 10
-    unique_dst_ports_threshold: 100
+    unique_dst_ports_threshold: 100  # W6: kept; P 1.00 on the Friday scans (3.4). 200 has the same recall and fewer
+                                     # false scans (3.9 vs 5.8/h), but then a 300-port scan split over two windows
+                                     # no longer alerts (e2e setup, scan-small.csv, make load)
   dos:                     # many connections or packets directed at one target
-    window_s: 1
-    connections_to_target_threshold: 500
-    packets_to_target_threshold: 20000
+    window_s: 10           # W6: 1 s missed the NAT-ed DDoS (~100 conn/s); 10 s finds it, F1 0.90, no more false DoS (3.4)
+    connections_to_target_threshold: 500   # per window: 50/s on average in 10 s
+    packets_to_target_threshold: 200000    # W6: x10 with the window, the same rate per second as before
     ddos_min_sources: 10   # the target-level (DDoS-like) check needs at least this many sources
   brute_force:             # many repeated attempts to the same target/service
     window_s: 60
@@ -22,7 +27,7 @@ rules:                     # F06 / spec 9.1, method "rule"; a rule fires when ob
     services: [22, 3389, 21, 23]
   suspicious_pattern:      # spec "Abnormal Connection Pattern": deviation from the source's connection profile
     window_s: 60
-    new_dst_ips_threshold: 50  # hosts the source has not contacted during the last profile_window_s
+    new_dst_ips_threshold: 200 # W6: 50 is normal web browsing (23 false/h); 200 gives 0 on normal traffic. Hosts the source has not contacted during the last profile_window_s
     profile_window_s: 600
 
 statistical:               # F07, method "statistical": per-source z-score against the source's own history
@@ -31,6 +36,10 @@ statistical:               # F07, method "statistical": per-source z-score again
   baseline_window_s: 600   # history = the last 600 s of closed windows (10 windows of 60 s)
   min_baseline_windows: 10 # no statistical detection before this many windows of history
   zscore_threshold: 3.0
+  log_volume: true         # W7: flows/packets/bytes scored as log(1 + x); raw bytes made ~200 false detections/h (DQ-02)
+  min_increase_ratio: 2.0  # W7: and the value must be at least 2x the history's mean to count as abnormal
+  skip_when_rule_fired: true  # W9: no statistical result where a rule already fired; false only for
+                              # tests/quality/compare_methods.py (rules vs z-score on the same data, spec 9.2)
 
 severity:                  # ratio = observed / threshold (z / zscore_threshold for the statistical method)
   LOW: 1.0                 # the highest level whose value is <= ratio wins
