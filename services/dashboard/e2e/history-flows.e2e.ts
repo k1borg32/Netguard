@@ -25,6 +25,8 @@ test('history filters by source, type and severity, and explains a wrong filter'
 
   // A wrong IP address gets a message instead of an empty list
   await page.getByRole('button', { name: 'Reset' }).click()
+  // The field is created again when its URL value changes, so wait for the empty one before typing
+  await expect(page.getByLabel('Source IP')).toHaveValue('')
   await page.getByLabel('Source IP').fill('not-an-ip')
   await page.getByLabel('Source IP').press('Enter')
   await expect(page.getByText(/Check the filters/)).toBeVisible()
