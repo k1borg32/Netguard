@@ -55,7 +55,7 @@ force, abnormal connection pattern and the statistical method 60 s (slower behav
 **Flow time, not wall time.** Windows use `ts_start`, so a PCAP replayed today is analysed with its original
 timing, the same as live simulator traffic (deployment doc section 8).
 
-**Event clock per key.** A window closes when its key's clock passes `end + grace_s` (1 s). The clock of a key is
+**Event clock per key.** A window closes when its key's clock passes `end + grace_s` (5 s). The clock of a key is
 the newest `ts_start` seen for it, moved forward by the wall-clock time since its last flow, so the last window of a
 source that went quiet still closes. It is one clock per key, not one per processor, because:
 
@@ -65,6 +65,14 @@ source that went quiet still closes. It is one clock per key, not one per proces
 
 A flow for a window that has already closed is **late**: counted (`late_flows` in the periodic `engine stats` log
 line) and not added to that window, but still added to the longer windows that are still open.
+
+**Grace of 5 s (week 8).** With 1 s the stack dropped 0.3 to 1.3 % of the flows as late during the CIC-IDS2017
+imports and 0.3 % at 5,000 flows/s (Docs/TestReport 2.6 and 3.5, risk R14): during an import the flow time runs
+hundreds of times faster than the wall clock, so a short pause of the processor or two partitions read a little
+apart already close windows. 5 s of flow time covers that. The cost is small: rules still fire as soon as the
+threshold is crossed (section 5), only the final evaluation of a window, the statistical method and the learning of
+the history and profiles wait 4 s longer. A flow more than 5 s late is still dropped and counted; that is an
+accepted limitation, not a silent loss.
 
 ## 4. Features (spec 8, F03)
 
@@ -216,10 +224,19 @@ escalation should compare with the highest severity seen during the cooldown ins
   that keeps the partitions far apart in flow time can also make target-window flows late (the clock of a target
   follows all its sources). The fix, if PT-04/RT-01 show it matters, is a second stage keyed by dst_ip (a
   `flows.by_dst` topic or aggregated partial counts).
-- **Restart.** Windows, histories and profiles are in memory. A restarted or reassigned instance loses at most one
-  window of evidence and has to rebuild the statistical history (10 min warm-up per source). Offsets are committed
-  before windows close (see `processor.py`), so a crash can also lose the flows of the open windows. A state store
-  or replay from the window start offsets is the planned fix (week 8, RT-01/RT-02).
+- **Restart and failover (week 8, accepted limitation).** Windows, histories and profiles are in memory. When an
+  instance is killed (`make scale`, then `make kill-one`), the consumer group gives its partitions to the others
+  within about 10 s (README, NFR04) and detection goes on. What is lost, per source of the killed instance:
+  - the open windows: a scan that started before the kill and goes on after it is found again by the new owner
+    once it crosses the threshold in a new window, so the loss is at most one window (up to 60 s) of evidence;
+  - the statistical history: no z-score result for that source for 10 minutes (warm-up, section 6);
+  - the connection profile: for 10 minutes every host is new, so `suspicious_pattern` is more sensitive (with the
+    threshold of 200 new hosts in 60 s this gave no false detections on normal traffic);
+  - the alert cooldown: a running attack can raise one extra alert.
+
+  Offsets are committed before windows close (see `processor.py`), so a crash can also lose the flows of the open
+  windows. A state store (or replaying from the offsets where the open windows start) would remove these losses; it
+  is not built, because the losses are bounded and short and NFR04 asks for continued processing, which holds.
 - **Bad input.** A flow without a needed field is skipped and logged as WARNING; the engine checks the fields before
   changing any window. Late flows are counted.
 - **Memory.** Per-source state of sources quiet for longer than it is used (history, profile, cooldown) is removed
@@ -233,10 +250,19 @@ containing 1, 10 and 60, severity levels increasing, `min_baseline_windows` fitt
 types and levels in `alerts`. On any error it logs the field and exits (code 2), so a typo never silently turns a
 rule off (UT-17).
 
-Changing thresholds at runtime (F16 in the vision document, API-07) is not implemented yet. Plan (week 6, with
-M3): the API stores the new parameters in `detection_configs` and publishes a small control message; every
-processor instance validates it with the same `parse_config()` and swaps its `DetectionConfig` between two
-batches. Open windows keep their counts, so the new thresholds apply immediately.
+**Changing thresholds (week 8 decision).** The API and the settings screen store detection configurations in
+`detection_configs` (#48, #77), but the processor does not read them: thresholds take effect by editing
+`config/detection.yaml` and restarting the processor:
+
+```
+docker compose restart processor
+```
+
+A restart costs what a failover costs (section 11: open windows, 10 minutes of statistical warm-up). Runtime
+reconfiguration is not in the project specification's functional requirements (F01-F15) and stays a known
+limitation (API-07 in the test report). The way to add it later: the API publishes a small control message with the
+stored configuration, every processor checks it with the same `parse_config()` and swaps its `DetectionConfig`
+between two batches; open windows keep their counts, so the new thresholds apply at once.
 
 ## 13. Tests
 
@@ -266,7 +292,8 @@ batches. Open windows keep their counts, so the new thresholds apply immediately
 
 - Final thresholds, confidence parameters and the std floor: threshold sweep and quality run (DQ-01..04, week 5).
 - Whether escalation inside the cooldown should compare with the highest severity seen in it (section 9).
-- Runtime configuration change (F16, API-07), with M3, week 6.
-- DDoS-like check across instances and state after restart (section 11), weeks 8.
+- Runtime configuration change (F16, API-07): decided in week 8 not to build it, thresholds change with a restart
+  (section 12).
+- State after restart: accepted, losses bounded (section 11). DDoS-like check across instances: see section 11.
 - The simulator scenarios for DoS, brute force and the abnormal connection pattern arrive in week 4 (M1); until
   then the rules are only tested with unit-test traffic.

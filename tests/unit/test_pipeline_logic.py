@@ -70,9 +70,10 @@ def test_open_window_not_closed_early():
     e = engine()
     e.add(port_scan_flow(T0 + 5, "10.66.6.6", "10.1.0.1"), T0 + 5)
     ten = e.sources[10]
-    e.evaluate(T0 + 10.5)
+    grace = e.cfg.grace_s  # 5 s since week 8
+    e.evaluate(T0 + 10 + grace - 0.5)
     assert len(ten.windows) == 1
-    e.evaluate(T0 + 11)
+    e.evaluate(T0 + 10 + grace)
     assert len(ten.windows) == 0
 
 

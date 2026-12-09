@@ -81,6 +81,7 @@ class DetectionEngine:
 
     def evaluate(self, wall_now: float) -> list[dict]:
         out: list[dict] = []
+        self._note_scans()
         # port scan window first (a scan is not also a DoS), then ascending size: the 10 s rules have set
         # rule_hits before the 60 s statistical window closes
         stores = sorted(self.sources.items(), key=lambda kv: (kv[0] != self.cfg.port_scan.window_s, kv[0]))
@@ -97,6 +98,14 @@ class DetectionEngine:
         if wall_now - self._last_forget >= FORGET_EVERY_S:
             self._forget(wall_now)
         return out
+
+    def _note_scans(self) -> None:
+        """Sources above the port scan threshold in a window with new flows, before any window is closed: a batch
+        can close a short DoS window while the port scan window of the same flows is still open."""
+        c = self.cfg.port_scan
+        for (src, start), w in self.sources[c.window_s].windows.items():
+            if w.dirty and len(w.dst_ports) >= c.unique_dst_ports_threshold:
+                self.scan_hits[src] = max(self.scan_hits.get(src, float("-inf")), start + c.window_s)
 
     def _source_window(
         self, size: int, src: str, start: float, w: SourceWindow, wall_now: float, *, final: bool

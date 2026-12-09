@@ -19,6 +19,7 @@ SHIPPED = yaml.safe_load((Path(__file__).resolve().parents[2] / "config" / "dete
 RAW = copy.deepcopy(SHIPPED)
 RAW["rules"]["dos"].update(window_s=1, packets_to_target_threshold=20000)
 RAW["rules"]["suspicious_pattern"]["new_dst_ips_threshold"] = 50
+RAW["grace_s"] = 1.0
 
 
 def test_shipped_thresholds_week6():
@@ -32,6 +33,17 @@ def test_shipped_thresholds_week6():
     )
     assert c.suspicious_pattern.new_dst_ips_threshold == 200
     assert c.brute_force.attempts_same_service_threshold == 50
+    assert c.grace_s == 5.0  # week 8
+
+
+def test_late_flow_within_grace_is_kept():
+    """Week 8 (R14): during an import two partitions can be a few seconds apart in flow time. A flow 4 s behind
+    its source's clock still lands in its window with the shipped grace of 5 s; with 1 s it was dropped."""
+    for grace, late in ((5.0, 0), (1.0, 1)):
+        e = DetectionEngine(cfg(grace_s=grace))
+        e.add(flow(T0 + 14), T0 + 14)
+        e.add(flow(T0 + 9.5), T0 + 14)  # its 1 s window ended at T0 + 10
+        assert e.stats()["late_flows"] == late
 
 
 def cfg(**changes):
