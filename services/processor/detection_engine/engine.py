@@ -129,9 +129,12 @@ class DetectionEngine:
             self.rule_hits[src] = max(self.rule_hits.get(src, float("-inf")), start + size)
         if final and size == c.statistical.window_s:
             # Statistical method on closed windows only: until then a rule may still explain the same traffic,
-            # and a known class wins over "the source changed". Anomalous windows are not learned.
+            # and a known class wins over "the source changed" (statistical.skip_when_rule_fired, on by default;
+            # off only to compare both methods on the same data, spec 9.2). Windows with a rule hit or an anomaly
+            # are never learned, so an attack does not become the new normal.
             explained = self.rule_hits.get(src, float("-inf")) > start
-            stat = [] if explained else self.zscore.evaluate(src, start, w)
+            skip = explained and c.statistical.skip_when_rule_fired
+            stat = [] if skip else self.zscore.evaluate(src, start, w)
             found += stat
             if not explained and not stat:
                 self.zscore.learn(src, start, w, wall_now)

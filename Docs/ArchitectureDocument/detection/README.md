@@ -137,10 +137,31 @@ features one at a time and needs a warm-up per source.
 result for that window is dropped: a known class says more than "the source changed", and without this rule a
 port scan would also count as a false positive for `abnormal_traffic` in the per-class metrics.
 
-**Comparison with the rules** (spec 9.2), planned for the week 5 quality run: per class precision/recall of both
-methods on SIM-SCEN (abnormal traffic: z-score vs. the volume-ratio idea of the rules), false alarms on SIM-NORMAL,
-and the warm-up cost. For this run the engine needs a switch that turns the "rules first" filter off, so both
-methods are measured on the same data (to add in week 5).
+**Comparison with the rules** (spec 9.2, week 9). `statistical.skip_when_rule_fired: false` turns the "rules
+first" filter off, so the z-score also scores the windows a rule explained (they are still not learned), and
+`tests/quality/compare_methods.py` runs both methods offline on the same labelled files:
+
+```
+python tests/quality/compare_methods.py data/flows/cic-friday-portscan.csv data/flows/cic-tuesday-bruteforce.csv     data/flows/cic-friday-ddos.csv --normal data/flows/cic-monday-normal.csv --min-flows 10
+```
+
+Per file and method it reports the episodes the method noticed at all (any class: the z-score can't name one), its
+detections on attacks and false ones, the median time from the episode start to its first detection, and the
+false detections per hour on the normal file. The table of the final run is in the test report (section 3). What
+the two methods are, independent of the numbers:
+
+| | Rules | Z-score per source |
+|---|---|---|
+| Needs | a threshold per class | 10 minutes of history of the source |
+| Names the class | yes (4 classes) | no: `abnormal_traffic` (volume) or `unknown` (structure) |
+| New attacker, never seen before | found at once | invisible for 10 minutes (warm-up) |
+| Attack below a fixed threshold (5-port scan, slow scan) | missed | found if it differs from the source's own history (DQ-06) |
+| Large normal transfers, busy clients | silent unless a threshold is crossed | the main source of false alarms (DQ-02), reduced by the log scale in week 7 |
+| Explanation | observed vs. threshold | value vs. the source's mean and z-score |
+| Cost | a few counters per window | 10 x 5 numbers per source |
+
+So the methods cover each other: the rules carry the four known classes, the z-score is the safety net for a known
+host that starts behaving differently. That is why the rules win where both fire.
 
 ## 7. Severity and confidence (F08, spec 9.3)
 

@@ -56,6 +56,7 @@ class StatisticalCfg:
     zscore_threshold: float
     log_volume: bool
     min_increase_ratio: float
+    skip_when_rule_fired: bool
 
     @property
     def history_len(self) -> int:
@@ -232,6 +233,7 @@ def parse_config(raw: Any) -> DetectionConfig:
                 if "min_increase_ratio" in st
                 else 0.0
             ),
+            skip_when_rule_fired=_flag(st, "skip_when_rule_fired", "statistical", default=True),
         ),
         severity=levels,
         alerts=AlertCfg(

@@ -334,6 +334,20 @@ def test_statistical_detection_says_its_scale():
     assert "log(1 + value)" in ab["explanation"]
 
 
+def test_both_methods_when_rules_first_is_off():
+    """Week 9 (spec 9.2 comparison): with skip_when_rule_fired off the z-score also reports the windows a rule
+    explained, so both methods can be measured on the same attack. The window is still not learned."""
+    e = DetectionEngine(cfg(**{"statistical.skip_when_rule_fired": False}))
+    steady(e, 10)
+    scan = [flow(T0 + 601 + i / 100, dport=p) for i, p in enumerate(range(1, 401))]
+    dets = run(e, scan, until=T0 + 661.5)
+    assert sorted({(d["type"], d["method"]) for d in dets}) == [
+        ("abnormal_traffic", "statistical"),
+        ("port_scan", "rule"),
+    ]
+    assert len(e.zscore.baselines["10.0.0.5"].history) == 10  # the scan minute was not learned
+
+
 def test_history_restarts_after_long_silence():
     e = DetectionEngine(cfg())
     steady(e, 10)
@@ -391,6 +405,9 @@ def test_repo_config_is_valid():
         ({"windows_s": [1, 10]}, "F05"),
         ({"severity.HIGH": 1.2}, "increase"),
         ({"statistical.method": "isolation_forest"}, "only 'zscore'"),
+        ({"statistical.log_volume": "yes"}, "true or false"),
+        ({"statistical.skip_when_rule_fired": 1}, "true or false"),
+        ({"statistical.min_increase_ratio": -1}, "must be >= 0"),
         ({"statistical.min_baseline_windows": 11}, "don't fit"),
         ({"alerts.min_severity": "SEVERE"}, "alerts.min_severity"),
         ({"alerts.min_severity_by_type": {"portscan": "HIGH"}}, "unknown detection type"),
