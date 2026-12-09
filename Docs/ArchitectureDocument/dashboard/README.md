@@ -134,7 +134,7 @@ Load, measured in week 8 (#38) with one browser tab against the compose stack, 6
 
 | Screen | Requests per minute | What |
 |---|---|---|
-| Overview | 54 | summary, time series, open alert count, latest 500 detections every 5 s; health every 10 s |
+| Overview | 54 | summary (with the counts by type), time series, open alert count, latest 8 detections every 5 s; health every 10 s |
 | Alerts | 18 | alert list every 5 s, health |
 | Alert details | 12 | the alert every 10 s, health |
 | History, Flows, Settings | 6 | health only; data on load, filter change and Refresh |
@@ -145,10 +145,16 @@ overlap: a new poll starts only after the previous answer. When the API answers 
 a growing delay, keeps the last rows on screen with a "the last refresh failed: too many requests" note and goes
 back to normal on the next successful poll.
 
-The largest request is the Overview's latest 500 detections (about 690 bytes per detection, so up to 345 KB per
-5 s once there are 500 detections). The counts by type in `GET /dashboard/summary` (gap G2) are now available. Switching the UI to these
-aggregates would replace the large counting request with a small response; until then include it in the API load test. The k6 test (PT-05) polls the alert list
-every 2 s per virtual user, more often than the dashboard does.
+Until week 9 the largest request was the Overview's latest 500 detections, only to count them by type (about
+690 bytes per detection, up to 345 KB per 5 s). Since G2 the counts come from `GET /dashboard/summary` and the
+Overview asks for the 8 detections its table shows: 4.3 KB per refresh, measured. The k6 test (PT-05) polls the
+alert list every 2 s per virtual user, more often than the dashboard does.
+
+Rate limit (#82): 120 requests per minute per user over all `/api/v1` routes. One visible Overview makes 48 (health is
+not counted), and tabs in the background don't poll, so a user reaches the limit only with three or more Overview
+windows open side by side. Then the dashboard shows the last data with a "too many requests" note and catches up by
+itself (section 7.1). Logins are limited to 10 per minute per address; behind the dashboard's nginx all logins share
+the nginx address unless `FORWARDED_ALLOW_IPS` is set (API README).
 
 ### 4.3 Time ranges
 
@@ -213,7 +219,7 @@ in section 2.
 |---|---|---|
 | Login, user menu | `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/me` | Yes. |
 | Overview, cards | `GET /dashboard/summary`, `GET /alerts?status=NEW` | Yes. The open-alert count comes from the `total` of the alert list. |
-| Overview, charts | `GET /dashboard/timeseries`, `GET /detections` | Yes. The breakdown by type is counted in the UI from the latest 500 detections. |
+| Overview, charts | `GET /dashboard/summary`, `GET /dashboard/timeseries`, `GET /detections` | Yes. |
 | Alerts list | `GET /alerts` | Yes. Filters, paging and the detection fields for the table (G3). |
 | Alert details | `GET /alerts/{id}`, `PATCH /alerts/{id}/acknowledge`, `GET /detections/{id}/flows` | Yes. |
 | History | `GET /detections` | Yes. |
@@ -228,7 +234,7 @@ The review was done in week 2. State after PR #50 and the detection engine (#62)
 | Gap | What | State |
 |---|---|---|
 | G1 | Time-series endpoint for the trend charts | Done, see below |
-| G2 | Open alerts and counts by type and severity in the summary | Partially implemented: summary returns both detection breakdowns. The UI still uses the latest 500 detections (see 4.2); switching it to the aggregates and adding open-alert counts remain follow-ups. |
+| G2 | Open alerts and counts by type and severity in the summary | Done for the counts (#82); the Overview uses them. The open alert count still comes from `GET /alerts?status=NEW&page_size=1`, which is enough |
 | G3 | Detection fields in the alert list items | Done, see below |
 | G4 | Something has to create alerts | Done: the engine decides (`alerts` in `config/detection.yaml`: MEDIUM and above, `unknown` from HIGH, one alert per type/source/destination per 5 min) and the persister writes the alert with the detection |
 | G5 | Filters and paging on `GET /detections` | Done |
@@ -268,12 +274,11 @@ one SQL statement over `[start_time, end_time)`; the four severity counts sum to
 "Flows/s" card can use `flows_count` divided by the bucket length of the last full bucket. A 15-minute live chart
 can use `10s`, `30s` or `1m` buckets.
 
-**G2 - More numbers in the summary (partially implemented).** `GET /dashboard/summary` returns
+**G2 - More numbers in the summary (implemented, used by the Overview).** `GET /dashboard/summary` returns
 `detections_by_type` and `detections_by_severity` for the same `[start_time, end_time)` range,
 without a 500-record limit. All severity keys are present, including zeros; absent types are omitted.
-The dashboard can use these aggregates instead of fetching 500 detections for counting;
-its latest-detections table still needs a small list request. `open_alert_count` (status NEW)
-remains a separate follow-up.
+The Overview's "Detections by type" uses `detections_by_type`; its latest-detections table asks for
+the 8 rows it shows. The open alert count stays a separate one-row request.
 
 **G3 - Detection fields in the alert list (implemented).** `GET /alerts` items include the alert fields and a nested
 `detection` summary (`type`, `severity`, `confidence`, `src_ip`, `dst_ip`, `protocol`) from the existing join, avoiding

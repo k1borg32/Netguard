@@ -10,6 +10,10 @@ export interface DashboardSummary {
   flow_count: number
   detection_count: number
   alert_count: number
+  /** All detections of the range by class; classes without detections are left out. */
+  detections_by_type: Record<string, number>
+  /** All four severities, also the ones with 0. */
+  detections_by_severity: Record<Severity, number>
 }
 
 export function getSummary(range: TimeRange): Promise<DashboardSummary> {
