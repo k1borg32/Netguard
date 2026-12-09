@@ -1,6 +1,7 @@
 # Default detection parameters (project spec 4.4: thresholds and parameters must be configurable).
 # Owner: Member 2. Tuned in week 6 on CIC-IDS2017 with tests/quality/sweep.py (DQ-04, Docs/TestReport 3.4);
 # each changed value says which result it comes from.
+# Final for the project (week 10); what the values can't do: Docs/ArchitectureDocument/detection/README.md section 15.
 # The processor checks this file at start-up and refuses to start on a missing or invalid value (UT-17).
 # Design: Docs/ArchitectureDocument/detection/README.md
 

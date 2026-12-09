@@ -4,6 +4,8 @@
 > Covers: `services/processor/` (stream processor + `detection_engine/`), `config/detection.yaml`, the
 > detection contract (`detection.v1.json`) from the producer side, and which detections become alerts.
 > Spec sections 6 (steps 7-9), 8, 9, 18 ("detection algorithms and time windows"); F05-F09, F17, NFR01-NFR04.
+> State: final (week 10). Thresholds tuned in week 6, false-alarm fixes week 7, late flows and failover week 8,
+> rules vs. z-score comparison week 9; known limitations in section 15.
 
 ## 1. Responsibility
 
@@ -47,10 +49,13 @@ detections (key = detection_id) -> persister -> detections table (+ alerts table
 goes into one window of each size. Tumbling, not sliding: every flow is counted once per size, a detection has
 one well-defined window (part of the deterministic `detection_id`), and the cost per flow is constant. A burst that
 straddles a boundary is split in two halves and can stay below the threshold in both; test case DQ-06 measures
-how often that happens, and if it matters a hopping 10 s window (every 5 s) is the fix.
+how often that happens (a scan of up to twice the threshold can be missed), and a hopping 10 s window (every 5 s)
+would be the fix; it is not built (section 15).
 
-**Which rule uses which window** (configurable): DoS 1 s (floods are short and intense), port scan 10 s, brute
-force, abnormal connection pattern and the statistical method 60 s (slower behaviour needs more evidence).
+**Which rule uses which window** (configurable): DoS 10 s (since week 6: 1 s missed a DDoS behind NAT at about 100
+connections per second, and the dataset's timestamps are only exact to the minute, so per-second peaks are not
+reliable), port scan 10 s, brute force, abnormal connection pattern and the statistical method 60 s (slower
+behaviour needs more evidence).
 
 **Flow time, not wall time.** Windows use `ts_start`, so a PCAP replayed today is analysed with its original
 timing, the same as live simulator traffic (deployment doc section 8).
@@ -81,18 +86,27 @@ destination hosts, connections and packets per destination, attempts per (destin
 destinations compared with the source's profile (new-connection rate). Per target and DoS window: connections,
 packets, connections per source. Packets/s and bytes/s are the window values divided by the window size.
 
+For the DoS packet check a flow's packets are spread evenly over its duration and only the share inside the window
+counts (week 7): a 2-minute download with 500,000 packets is about 40,000 packets in its first 10 s window, not
+500,000. The statistical method keeps the whole flow in the window where it starts.
+
 ## 5. Rule-based detection (F06, spec 9.1)
 
-Deterministic: a rule fires when `observed >= threshold` in its window. Thresholds are in `detection.yaml`
-(first estimates; the threshold sweep DQ-04 in week 5 sets the final values).
+Deterministic: a rule fires when `observed >= threshold` in its window. Thresholds are in `detection.yaml`; the
+first estimates were replaced in week 6 with values from the threshold sweep on CIC-IDS2017 (DQ-04,
+Docs/TestReport 3.4):
 
-| Type | Window | Observed feature | Default threshold | Source / destination |
-|---|---|---|---|---|
-| `port_scan` | 10 s | distinct destination ports of one source | 100 | src / dst if only one host |
-| `dos` (one source) | 1 s | connections **or** packets from one source to one target, whichever is further above its threshold | 500 connections / 20,000 packets | src / dst |
-| `dos` (DDoS-like) | 1 s | same, summed over all sources of one target, at least `ddos_min_sources` (10) sources | same | null / dst |
-| `brute_force` | 60 s | connection attempts from one source to one (host, login port), ports 22, 3389, 21, 23 | 50 | src / dst, port in features |
-| `suspicious_pattern` | 60 s | hosts the source contacted that are not in its connection profile (hosts contacted in the last 600 s) | 50 | src / null |
+| Type | Window | Observed feature | Threshold | Why this value | Source / destination |
+|---|---|---|---|---|---|
+| `port_scan` | 10 s | distinct destination ports of one source | 100 (unchanged) | precision 1.00 on the Friday scans; 200 has the same recall and 3.9 instead of 5.8 false per hour, but then a 300-port scan split over two windows no longer raises an alert (the e2e tests, `scan-small.csv` and `make load` rely on it) | src / dst if only one host |
+| `dos` (one source) | 10 s (was 1 s) | connections **or** packets from one source to one target, whichever is further above its threshold | 500 connections / 200,000 packets | finds the DDoS of the Friday file (F1 0.90 in the sweep), no more false DoS on normal traffic | src / dst |
+| `dos` (DDoS-like) | 10 s | same, summed over all sources of one target, at least `ddos_min_sources` (10) sources | same | | null / dst |
+| `brute_force` | 60 s | connection attempts from one source to one (host, login port), ports 22, 3389, 21, 23 | 50 (unchanged) | P = R = 1.00 for every value from 10 to 100, no false alarms | src / dst, port in features |
+| `suspicious_pattern` | 60 s | hosts the source contacted that are not in its connection profile (hosts contacted in the last 600 s) | 200 (was 50) | 50 new hosts a minute is normal web browsing (23 false per hour); 200 gives none | src / null |
+
+A source that crosses the port scan threshold is not also reported as a DoS from the same source in the same
+period (week 7): a fast scan makes hundreds of connections to one host, and it is one attack, a port scan. The
+DDoS-like check per target is not affected.
 
 `suspicious_pattern` is the spec's **Abnormal Connection Pattern** ("significant deviation from the baseline
 connection profile"). It compares a source with its own profile instead of a global number, so a client that
@@ -113,8 +127,18 @@ the original `created_at` (section 9).
 
 **Method.** For every source we keep the features of its last `baseline_window_s / window_s` = 10 closed 60 s
 windows (a quiet minute counts as zeros). A closed window is scored per feature as
-`z = (value - mean) / std`. To stop a very steady history (std about 0) from turning a single extra flow into a
-huge z, `std` has a floor of `max(sqrt(mean), 0.1 * mean, 1)`, which is the natural spread of a random count.
+`z = (value - mean) / std`:
+
+- volume features (flows, packets, bytes) on the log scale, `log(1 + value)`, with a std floor of 0.5 (week 7,
+  `log_volume`). Traffic volume is skewed: a workstation moves a few kB most minutes and sometimes megabytes. On
+  raw bytes one such download was a z-score of about 200 against a quiet history, and the method made about 200
+  false detections per hour on the Monday normal file, most of them HIGH or CRITICAL (DQ-02). On the log scale the
+  same download is a few standard deviations, while a real flood (many times more flows) still stands out;
+- structure features (unique ports, unique hosts) on the raw count, with a std floor of
+  `max(sqrt(mean), 0.1 * mean, 1)`, the natural spread of a random count, so a steady history (std about 0) does
+  not turn one extra port into a huge z;
+- in both cases a feature only counts if its value is also at least `min_increase_ratio` (2x) the mean of the
+  history: "z = 4" from 100 to 140 ports is not worth an operator's time.
 
 | Highest z >= `zscore_threshold` (3.0) in | Type |
 |---|---|
@@ -175,14 +199,16 @@ Severity = the highest level in `detection.yaml` whose value is `<= ratio`:
 Confidence is how sure we are of the class, not how bad the event is: `min(ceiling, base + 0.1 * ratio)` with
 (base, ceiling) = (0.5, 1.0) for rules, (0.4, 0.9) for `abnormal_traffic` and (0.3, 0.7) for `unknown`. A rule
 checks the exact behaviour of its class, a z-score only says that a source changed, and `unknown` has no class at
-all. These are first estimates; DQ-01 checks whether high confidence really means fewer false positives.
+all. The confidence parameters were not tuned: the CIC-IDS2017 files have too few episodes per class to
+calibrate them, so they order the methods, they are not probabilities (section 15).
 
 ## 8. Explainability (F09)
 
 Every detection carries the evidence an operator needs without opening the raw flows:
 
 - `features`: the observed key values, the `threshold`, the `ratio` and, for the z-score, `baseline_mean`,
-  `baseline_std`, `zscore`, `baseline_windows` and which `feature` triggered;
+  `baseline_std`, `zscore`, `zscore_scale` (`log` or `linear`), `increase` (value / mean), `baseline_windows` and
+  which `feature` triggered;
 - `window` (size, start, end), `src_ip` / `dst_ip`;
 - `explanation`, one sentence with the same numbers, e.g. *"10.66.6.6 contacted 300 distinct destination ports
   on 1 host(s) in 10 s (threshold 100). 3.0x the threshold -> HIGH."*;
@@ -221,10 +247,10 @@ DO NOTHING`) in the same transaction as the detection. So the "Alert & Classific
 reference architecture is split: the policy is in the processor (M2), alert storage and the acknowledge workflow are
 in the persister and the API (M3).
 
-Measured on the simulator (`normal,port_scan`, 1,000 flows/s, 12 min of flow time): normal traffic 0 detections;
-one continuous port scan gave 72 detections and 6 alerts, one per cooldown period plus an escalation to CRITICAL in
-each. That scan sits right at the CRITICAL boundary (about 500 ports per window); week 5 checks whether the
-escalation should compare with the highest severity seen during the cooldown instead of the last alert.
+Measured on the simulator in week 3 (`normal,port_scan`, 1,000 flows/s, 12 min of flow time): normal traffic 0
+detections; one continuous port scan gave 72 detections and 6 alerts, one per cooldown period plus an escalation to
+CRITICAL in each. On CIC-IDS2017 normal traffic the policy gave 19.7 alerts per 10 min with the week 5 defaults
+(DQ-02); the changes of weeks 6 and 7 target that, the result of the final run is in the test report.
 
 ## 10. Contract changes
 
@@ -291,8 +317,11 @@ between two batches; open windows keep their counts, so the new thresholds apply
 |---|---|---|
 | UT-06, UT-13 | window close after size + grace, flows on boundaries, late flows, per-source clock, old PCAP time | `tests/unit/test_pipeline_logic.py`, `test_detection_engine.py` |
 | UT-07, UT-08, UT-09 | port scan with evidence, normal traffic silent, same input -> same `detection_id` | `test_pipeline_logic.py` |
-| UT-14 | DoS (connections, packets, DDoS-like), brute force, abnormal connection pattern: fire above, silent below | `test_detection_engine.py` |
-| UT-15 | z-score: no result before the baseline, abnormal traffic, unknown, rule precedence, restart after silence | `test_detection_engine.py` |
+| UT-14 | DoS (connections, packets, DDoS-like), brute force, abnormal connection pattern: fire above, silent below; a fast scan is not also a DoS; packets of a long flow spread over its duration | `test_detection_engine.py` |
+| UT-15 | z-score: no result before the baseline, abnormal traffic, unknown, rule precedence, restart after silence, log scale against a large transfer, minimum increase, both methods with the rules-first switch off | `test_detection_engine.py` |
+| DQ-04 | the shipped thresholds are the ones chosen from the sweep | `test_detection_engine.py` |
+| DQ-06 | split scan, scan just below the threshold, slow scan, scan in heavy traffic, busy server and the DDoS-like check | `test_detection_hard_cases.py` |
+| DQ-01..04, spec 9.2 | precision / recall per class, threshold sweep, rules vs. z-score, offline on CIC-IDS2017 | `tests/quality/evaluate.py`, `sweep.py`, `compare_methods.py` |
 | UT-16 | severity table from the config, confidence range and order | `test_detection_engine.py` |
 | UT-17 | invalid / missing config values | `test_detection_engine.py` |
 | F17 (unit part of IT-08) | severity threshold, `unknown` needs HIGH, cooldown, escalation, alert flag on escalation, persister alert row and upsert | `test_detection_engine.py`, `test_persister_alerts.py` |
@@ -306,15 +335,38 @@ between two batches; open windows keep their counts, so the new thresholds apply
 | Flow time with a clock per key | wall clock; one watermark per instance | PCAP replay keeps its timing; partitions of a fast import do not make each other late |
 | Fire on crossing + escalate | fire when the window closes | NFR02: no waiting for the end of a 60 s window |
 | Per-source z-score | Isolation Forest, global z-score | no training set, explainable, per-host baseline, cheap |
-| Rules before the statistical method | report both | the per-class metrics would count every rule hit twice |
+| Rules before the statistical method | report both | the per-class metrics would count every rule hit twice; a switch turns it off for the comparison |
+| Z-score of log(1 + volume) with a minimum increase (week 7) | raw z-score with a higher threshold | a threshold of 15 on raw values still gave 8 alerts per 10 min on normal traffic (DQ-02); traffic volume is skewed |
+| DoS in 10 s windows (week 6) | 1 s with a lower threshold | 150 per second also finds the DDoS but with little margin, and per-second peaks are not reliable in the dataset |
+| No runtime reconfiguration, no state store (week 8) | build both | not in F01-F15; losses on restart are bounded (section 11) and the time went into detection quality |
 | Alert policy in the processor | in the persister / API | the cooldown needs per-source state, which only the processor has consistently |
 
-## 15. Open points
+## 15. Known limitations (final, week 10)
 
-- Final thresholds, confidence parameters and the std floor: threshold sweep and quality run (DQ-01..04, week 5).
-- Whether escalation inside the cooldown should compare with the highest severity seen in it (section 9).
-- Runtime configuration change (F16, API-07): decided in week 8 not to build it, thresholds change with a restart
-  (section 12).
-- State after restart: accepted, losses bounded (section 11). DDoS-like check across instances: see section 11.
-- The simulator scenarios for DoS, brute force and the abnormal connection pattern arrive in week 4 (M1); until
-  then the rules are only tested with unit-test traffic.
+What the engine does not do, why, and what would fix it. These are also the limitations for the final presentation
+(spec 16).
+
+| Limitation | Effect | Possible fix |
+|---|---|---|
+| A port scan that touches only a few ports (port_scan-003/-004 of the Friday file: 5 ports, again and again) | missed: a rule that counts ports can't tell it from normal traffic, and a threshold low enough gives 277 false scans per hour | a rule on repeated failed connections (flags) per target |
+| Tumbling windows | a scan of up to twice the threshold split over two windows is missed (DQ-06) | hopping windows |
+| `suspicious_pattern` and `abnormal_traffic` have no labelled episodes in CIC-IDS2017 | their recall can't be measured; every detection of them counts as false | own small labelled captures |
+| One DoS episode in the evaluation | DoS recall depends on a single attack | the Wednesday file of CIC-IDS2017 (DoS Hulk, GoldenEye, slowloris); slow DoS like slowloris is probably below every threshold |
+| DDoS-like check per instance | with N processors each sees about 1/N of a distributed flood (section 11); a very busy server (200 connections/s from 100 clients) crosses it (DQ-06) | a second stage keyed by destination; per-deployment `ddos_min_sources` |
+| State in memory | a restart or failover loses the open windows and 10 minutes of statistical history per source (section 11) | state store |
+| Thresholds read at start-up | a change from the settings screen is stored but needs `docker compose restart processor` in `detection.yaml` (section 12) | control message to the processors |
+| Flows more than 5 s late (flow time) | dropped and counted in `late_flows` | larger grace, at the cost of later window closing |
+| Confidence not calibrated | it orders rule > statistical > unknown, it is not a probability | calibrate on more labelled episodes |
+| Escalation inside the cooldown compares with the last alert | a scan around the CRITICAL boundary can alert again when it moves up | compare with the highest severity of the cooldown |
+| Z-score warm-up | a new source is invisible to the statistical method for 10 minutes | a shared baseline per subnet as a start value |
+
+## 16. Demo (final presentation)
+
+Stack up (`make up`), dashboard open, then:
+
+1. `make import FILE=data/flows/scan-small.csv`: one port scan of 300 ports in 8 s, a HIGH port scan alert with
+   its evidence (ports, threshold, ratio, explanation, trace IDs) in the alert details;
+2. with a CIC-IDS2017 file converted as in the dataset section of the architecture document, e.g.
+   `make import FILE=data/flows/cic-tuesday-bruteforce.csv`: the FTP and SSH brute force alerts;
+3. `make load` and `make scale`, then `make kill-one`: detections keep coming (NFR03, NFR04);
+4. the history screen: the LOW detections that did not become alerts, to show the alert policy.
