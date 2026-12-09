@@ -1,7 +1,10 @@
-# NetGuard - Test Plan v0.7
+# NetGuard - Test Plan v0.8
 
-Version 0.7, week 9 (2026-12-08), after the last pull requests were merged together. Owner: Vlad (M5,
-Infrastructure, Testing & DevOps).
+Version 0.8, week 10 (2026-12-09), after the detection tuning (#92) and the Playwright scenarios (#86). Owner: Vlad
+(M5, Infrastructure, Testing & DevOps).
+
+Changes in v0.8: ST-02, ST-04, ST-05 and SEC-08 automated with Playwright in the CI job `e2e` (#86); DQ-01, DQ-02 and
+DQ-04 after the detection tuning of #92, results in the test report, section 7.2.
 
 Changes in v0.7: SEC-03, SEC-05 and SEC-07 pass after token checks on the detection routes and rate limiting (#82);
 the xfail marks in `test_security.py` are gone and SEC-07 has two tests (login and per-user limit); IT-06 also checks
@@ -465,10 +468,10 @@ which the test is planned. Automated tests carry their ID in the docstring.
 
 | ID | Test | Req. | Expected result | Status |
 |---|---|---|---|---|
-| DQ-01 | Precision, recall, F1 per class on LABELLED | F06, F07, F08, NFR11 | NFR11 targets (section 3.6) | fails in week 5 (test report, 3.7), re-test in weeks 6 and 9 |
-| DQ-02 | False alarms on NORMAL | F06, F07, NFR11 | no HIGH/CRITICAL, at most 2 alerts per 10 min | fails in week 5 (19.7 alerts per 10 min), re-test in weeks 6 and 9 |
-| DQ-03 | Confusion matrix including `unknown` | F08, NFR11 | reported, errors analysed | pass in week 5, again in week 9 |
-| DQ-04 | Threshold sweep for every rule | F06, F16 | default thresholds justified by the curves | done in week 5 (`tests/quality/sweep.py`), 3 defaults to change; again after the tuning |
+| DQ-01 | Precision, recall, F1 per class on LABELLED | F06, F07, F08, NFR11 | NFR11 targets (section 3.6) | fails: macro F1 0.92 after #92 (target met), but port scan recall 0.60; 0.58 in week 5 (test report 3.7 and 7.2) |
+| DQ-02 | False alarms on NORMAL | F06, F07, NFR11 | no HIGH/CRITICAL, at most 2 alerts per 10 min | fails: 5.2 alerts per 10 min and 1 HIGH/CRITICAL after #92; 19.7 and 39 in week 5 (test report 7.2) |
+| DQ-03 | Confusion matrix including `unknown` | F08, NFR11 | reported, errors analysed | pass in week 5; not repeated after #92 (test report 7.2) |
+| DQ-04 | Threshold sweep for every rule | F06, F16 | default thresholds justified by the curves | done in week 5 (`tests/quality/sweep.py`), the 3 defaults changed in #92; after the tuning only at the new defaults (test report 7.2) |
 | DQ-05 | Metrics on the held-out part of the dataset (not used for tuning) and on PCAP-SMALL | F01, F06, NFR11 | reported with error analysis | not run (test report 6.2) |
 | DQ-06 | Hard cases: scan split across two windows, slow scan just below the threshold, attack hidden in heavy normal traffic | F05, F06 | behaviour documented, misses explained | pass (`tests/unit/test_detection_hard_cases.py`) |
 | DQ-07 | Detection with the labels removed | F08 | exactly the same detections | pass (`tests/unit/test_detection_engine.py`) |

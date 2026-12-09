@@ -1,7 +1,7 @@
 # NetGuard - Test Report
 
 Started in week 4 (2026-11-03) with the first performance baseline, updated after every test campaign, last on
-2026-12-08 (section 6). Owner: Vlad (M5). What we test and why is in the [test plan](../TestPlan/README.md); this report has the results. The status of
+2026-12-09 (section 7). Owner: Vlad (M5). What we test and why is in the [test plan](../TestPlan/README.md); this report has the results. The status of
 every test case is also in the test plan, section 12.
 
 ## 1. Automated tests on `main`
@@ -449,12 +449,12 @@ main at `c5207ab` (after #74, #75 and #76) with the new tests.
 |---|---|---|---|
 | week 1 | one malformed message on `flows.raw` stops the consumers (#8, RT-06) | pipeline stops | processor skips it since #62, persister still open |
 | week 4, baseline | escalated detections get a negative latency in `detection_latency` | NFR02 can't be read from the database | fix in #65 |
-| week 4, baseline | flows that reach the processor late are dropped, the window clock moves with the wall clock | detections missed under load, without an error | open (M2) |
+| week 4, baseline | flows that reach the processor late are dropped, the window clock moves with the wall clock | detections missed under load, without an error | grace of 5 s instead of 1 s since #92 (M2), not measured again (7.2) |
 | week 4, baseline (seen once) | after the broker container was recreated, the processor stayed at 0 flows while the persister recovered | processing stops after a broker outage | to check with RT-05 in week 8 |
 | week 4, baseline | persister and database don't keep up with 5,000 flows/s on the laptop | NFR01 | open (M3, M5), risk R1 |
-| week 5, detection quality | the DoS rule counts all packets of a flow in the second where the flow starts | a long download is a CRITICAL DoS (DQ-02) | open (M2) |
-| week 5, detection quality | a fast port scan also fires the DoS rule | 176 wrong DoS detections next to the port scan (DQ-01) | open (M2) |
-| week 5, detection quality | the z-score method compares raw bytes and packets with the history of a source | about 200 false detections per hour on normal traffic, most of them HIGH/CRITICAL (DQ-02) | open (M2) |
+| week 5, detection quality | the DoS rule counts all packets of a flow in the second where the flow starts | a long download is a CRITICAL DoS (DQ-02) | fixed in #92: the packets are spread over the duration of the flow, no false DoS on the normal file (7.2) |
+| week 5, detection quality | a fast port scan also fires the DoS rule | 176 wrong DoS detections next to the port scan (DQ-01) | fixed in #92: no DoS from a source in the period where it was reported as a port scan, 0 on the port scan file (7.2) |
+| week 5, detection quality | the z-score method compares raw bytes and packets with the history of a source | about 200 false detections per hour on normal traffic, most of them HIGH/CRITICAL (DQ-02) | better since #92 (log values, minimum increase): 98.8 per hour, still most of the false alarms (7.2) |
 | week 5, CIC-IDS2017 data | some flows are recorded server -> client | false port scan on normal traffic, the DDoS also seen from the victim (DQ-01) | to decide (M1, M5) |
 | week 6, API tests | the detection list, details and flows answer without a token | anyone who reaches the API reads detections with their IP addresses (SEC-03) | fixed in #82, SEC-03 passes |
 | week 6, API tests | no rate limiting in the API | SEC-07 blocked; nothing limits repeated requests, for example password guessing on the login | fixed in #82, SEC-07 passes |
@@ -497,13 +497,93 @@ Compose project on a fresh database.
 
 ### 6.2 Still open at the end of the project
 
-- Detection quality: DQ-01 and DQ-02 fail as in section 3. The tuning proposals of 3.6 were not implemented.
+- Detection quality: DQ-01 and DQ-02 still fail after the tuning of #92 (7.2). Macro F1 is 0.92 now (target 0.80),
+  but port scan recall stays at 0.60 and normal traffic gives 5.2 alerts per 10 min (target 2).
 - API-07 / F16: thresholds changed through the API are stored, but the processor only reads `config/detection.yaml`.
-- Late flows (2.3, R14) and the persister crash on a malformed message (RT-06).
+- The persister crash on a malformed message (RT-06). Late flows (2.3, R14) should be fewer with the 5 s grace of
+  #92, but were not measured again.
 - Not run: the performance ladder above 5,000 flows/s and with 3 processors (PT-03 to PT-05), the resilience
-  scenarios RT-02 to RT-07 and SEC-12 (OWASP ZAP). Only RT-01 runs, as the kill-one smoke in CI. The Playwright
-  scenarios for the rest of ST-02, ST-04, ST-05 and SEC-08 come with #86 (M4) and were not part of this re-test.
+  scenarios RT-02 to RT-07, SEC-12 (OWASP ZAP), DQ-05 (held-out part of the dataset) and API-09 (Schemathesis).
+  Only RT-01 runs, as the kill-one smoke in CI. The Playwright scenarios for the rest of ST-02, ST-04, ST-05 and
+  SEC-08 came with #86 (M4) after this re-test (7.1).
 - The Playwright suite logs in about 7 times per run, and behind the dashboard's nginx all logins count as one address
   for the limit of 10 per minute. Two runs within a minute, or many retries, get 429 on the login.
 - With the limiter working, one user gets about 50 requests per minute from an open overview page (4 requests every
   5 s), so more than two dashboard tabs of the same user can reach the limit of 120.
+
+## 7. Last changes (week 10)
+
+On 2026-12-09 #85, #86, #92 and #93 were merged. Main at `f88f7ef` (the merge of #92) passes all five CI jobs
+(`lint-and-unit`, `secrets-scan`, `integration`, `dashboard`, `e2e`).
+
+### 7.1 Dashboard end to end (#86, #93)
+
+#86 (Daniyar) added the Playwright scenarios for the rest of ST-02 (summary, feature values and contributing flows of
+an alert, then acknowledge), ST-04 (filters of History and Flows), ST-05 (live overview) and SEC-08 (HTML in
+detections shown as text). The CI job `e2e` runs them on every push against a fresh stack: 6 tests, all pass on main.
+
+Right after the merge the History test failed in CI. Reset clears the URL, and the Source IP field is created again
+when its URL value changes, so the test sometimes typed into the old field: the trace from CI has no request with the
+typed address. Locally it passed also without a fix, the timing only showed in CI. #93 waits for the empty field
+before typing.
+
+### 7.2 Detection quality after the tuning (#92)
+
+#92 (Kuzma) put the proposals of 3.5 into the detection engine and `config/detection.yaml`:
+
+- DoS: 10 s window with 500 connections or 200,000 packets per window, the packets of a flow spread over its
+  duration, and no DoS from a source in the period where the port scan rule reported it
+- suspicious pattern: 200 new hosts per minute instead of 50
+- z-score: on log(1 + x) of flows, packets and bytes, the value must be at least twice the mean of the history, and
+  no statistical result where a rule already fired
+- a grace of 5 s instead of 1 s before a window closes, for the late flows of R14
+
+Re-run on 2026-12-09 on the laptop of 2.1, main at `f88f7ef`, with `tests/quality/sweep.py` at the new defaults on
+the four files of 3.1 and `--min-flows 10`. This is the engine run of 3.4, not a full-stack import; at the old
+defaults it gave the same detections as the stack (3.1). For example:
+
+```
+python tests/quality/sweep.py data/flows/cic-friday-ddos.csv rules.dos.connections_to_target_threshold 500 \
+    --normal data/flows/cic-monday-normal.csv --min-flows 10
+```
+
+| File | Class | Episodes | Detections | Precision | Recall | F1 | F1 in week 5 |
+|---|---|---|---|---|---|---|---|
+| Friday port scan | port_scan | 5 | 62 | 1.00 | 0.60 | 0.75 | 0.75 |
+| Tuesday brute force | brute_force | 2 | 122 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Friday DDoS | dos | 1 | 88 | 1.00 | 1.00 | 1.00 | 0.00 |
+
+Macro F1: 0.92 (week 5: 0.58, target 0.80).
+
+| False alarms | Week 5 | After #92 |
+|---|---|---|
+| Normal file: alerts per 10 min | 19.7 | 5.2 |
+| Normal file: HIGH/CRITICAL alerts | 39 | 1 |
+| Normal file: abnormal_traffic per hour | 205.3 | 98.8 |
+| Normal file: unknown per hour | 23.2 | 44.5 |
+| Normal file: suspicious_pattern per hour | 23.2 | 0 |
+| Normal file: dos per hour | 13.6 | 0 |
+| Normal file: port_scan per hour | 5.8 | 5.8 |
+| Normal file: brute_force per hour | 0 | 0 |
+| Port scan file: dos detections | 176 | 0 |
+
+What it shows:
+
+1. **The DDoS is found now.** With the 10 s window the NAT address with about 100 connections per second is above
+   the threshold: 88 detections, all on the attack. The fast scan of port_scan-005 is no longer a DoS as well, and the
+   long downloads of the normal file no longer make a CRITICAL DoS.
+2. **DQ-01 still fails, but only on port scan recall.** Macro F1 0.92 meets the target, DoS and brute force have
+   precision and recall 1.00. The two scans that touch only 5 ports (port_scan-003 and -004) are still missed, a rule
+   that counts ports can't find them (3.5, point 1).
+3. **DQ-02 still fails, with about a quarter of the alerts.** 5.2 alerts per 10 minutes instead of at most 2, one of
+   them HIGH/CRITICAL. The DoS rule and the suspicious pattern give no false detections on the normal file anymore.
+   Most of what is left comes from the z-score method, about half of the abnormal_traffic detections of week 5 are
+   still there. `unknown` went up to 44.5 per hour, but needs HIGH for an alert. The port scan rule didn't change, so
+   its false detections (server -> client flows, 3.3) stay.
+4. **Not repeated:** the full-stack run, the confusion matrix (DQ-03), the other sweeps of 3.4 and the late flows
+   (the engine run has none). DQ-05 was not run.
+
+| ID | Scenario | Expected | Actual | Status | Comment |
+|---|---|---|---|---|---|
+| DQ-01 | precision, recall, F1 per class on three CIC-IDS2017 files, after #92 | port scan, DoS and brute force P and R >= 0.90, macro F1 >= 0.80 | port scan P 1.00 R 0.60, DoS P 1.00 R 1.00, brute force P 1.00 R 1.00, macro F1 0.92 | fail | macro F1 met, the two 5-port scans missed |
+| DQ-02 | 31 min of normal traffic (Monday), after #92 | no HIGH/CRITICAL alert, at most 2 alerts per 10 min | 5.2 alerts per 10 min, 1 HIGH/CRITICAL | fail | week 5: 19.7 and 39, mostly the z-score method |
