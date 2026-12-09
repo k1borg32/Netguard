@@ -1,6 +1,6 @@
 # Default detection parameters (project spec 4.4: thresholds and parameters must be configurable).
-# Owner: Member 2. Values below are first estimates - tune them on the labelled dataset in week 5
-# (threshold sweep, test case DQ-04 in Docs/TestPlan).
+# Owner: Member 2. Tuned in week 6 on CIC-IDS2017 with tests/quality/sweep.py (DQ-04, Docs/TestReport 3.4);
+# each changed value says which result it comes from.
 # The processor checks this file at start-up and refuses to start on a missing or invalid value (UT-17).
 # Design: Docs/ArchitectureDocument/detection/README.md
 
@@ -10,11 +10,13 @@ grace_s: 1.0               # a window closes this long (flow time) after its end
 rules:                     # F06 / spec 9.1, method "rule"; a rule fires when observed >= threshold in its window
   port_scan:               # one source -> many different destination ports
     window_s: 10
-    unique_dst_ports_threshold: 100
+    unique_dst_ports_threshold: 100  # W6: kept; P 1.00 on the Friday scans (3.4). 200 has the same recall and fewer
+                                     # false scans (3.9 vs 5.8/h), but then a 300-port scan split over two windows
+                                     # no longer alerts (e2e setup, scan-small.csv, make load)
   dos:                     # many connections or packets directed at one target
-    window_s: 1
-    connections_to_target_threshold: 500
-    packets_to_target_threshold: 20000
+    window_s: 10           # W6: 1 s missed the NAT-ed DDoS (~100 conn/s); 10 s finds it, F1 0.90, no more false DoS (3.4)
+    connections_to_target_threshold: 500   # per window: 50/s on average in 10 s
+    packets_to_target_threshold: 200000    # W6: x10 with the window, the same rate per second as before
     ddos_min_sources: 10   # the target-level (DDoS-like) check needs at least this many sources
   brute_force:             # many repeated attempts to the same target/service
     window_s: 60
@@ -22,7 +24,7 @@ rules:                     # F06 / spec 9.1, method "rule"; a rule fires when ob
     services: [22, 3389, 21, 23]
   suspicious_pattern:      # spec "Abnormal Connection Pattern": deviation from the source's connection profile
     window_s: 60
-    new_dst_ips_threshold: 50  # hosts the source has not contacted during the last profile_window_s
+    new_dst_ips_threshold: 200 # W6: 50 is normal web browsing (23 false/h); 200 gives 0 on normal traffic. Hosts the source has not contacted during the last profile_window_s
     profile_window_s: 600
 
 statistical:               # F07, method "statistical": per-source z-score against the source's own history

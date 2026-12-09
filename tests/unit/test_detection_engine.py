@@ -12,7 +12,26 @@ from detection_engine.scoring import confidence_for, severity_for
 from netguard_common import validate_detection
 
 T0 = 1_760_000_040.0  # aligned to a 60 s boundary
-RAW = yaml.safe_load((Path(__file__).resolve().parents[2] / "config" / "detection.yaml").read_text())
+SHIPPED = yaml.safe_load((Path(__file__).resolve().parents[2] / "config" / "detection.yaml").read_text())
+
+# The tests below check how the engine works (windows, escalation, alerts), not the tuned values, so they keep the
+# thresholds they were written for. The shipped values are checked in test_shipped_thresholds_week6.
+RAW = copy.deepcopy(SHIPPED)
+RAW["rules"]["dos"].update(window_s=1, packets_to_target_threshold=20000)
+RAW["rules"]["suspicious_pattern"]["new_dst_ips_threshold"] = 50
+
+
+def test_shipped_thresholds_week6():
+    """DQ-04: the values chosen from the threshold sweep (Docs/TestReport 3.4) are the ones that ship."""
+    c = parse_config(SHIPPED)
+    assert c.port_scan.unique_dst_ports_threshold == 100
+    assert (c.dos.window_s, c.dos.connections_to_target_threshold, c.dos.packets_to_target_threshold) == (
+        10,
+        500,
+        200_000,
+    )
+    assert c.suspicious_pattern.new_dst_ips_threshold == 200
+    assert c.brute_force.attempts_same_service_threshold == 50
 
 
 def cfg(**changes):

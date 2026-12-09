@@ -73,9 +73,18 @@ def test_slow_scan_of_a_known_host_is_unknown():
 
 
 def test_scan_hidden_in_heavy_traffic_is_found():
-    """DQ-06: a 150-port scan of a server while 100 clients send the same server 2,000 normal flows in the same
+    """DQ-06: a 150-port scan of a server while 100 clients send the same server 300 normal flows in the same
     10 s. The rule counts per source, so the other traffic doesn't hide the scan."""
-    busy = [flow(T0 + i / 200, src=f"10.0.1.{i % 100 + 1}") for i in range(2000)]
+    busy = [flow(T0 + i / 30, src=f"10.0.1.{i % 100 + 1}") for i in range(300)]
     scan = [flow(T0 + i / 15, dport=1 + i) for i in range(150)]
     found = detect(busy + scan, until=T0 + 120)
     assert [(d["type"], d["src_ip"], d["features"]["unique_dst_ports"]) for d in found] == [("port_scan", SCANNER, 150)]
+
+
+def test_busy_server_crosses_the_ddos_like_check():
+    """DQ-06, since the 10 s DoS window of week 6: 100 clients with 2,000 flows in 10 s to one server (200 per
+    second) cross the DDoS-like check (500 per 10 s from at least 10 sources). A known limit for a very busy
+    server: raise ddos_min_sources or connections_to_target_threshold for such a deployment."""
+    busy = [flow(T0 + i / 200, src=f"10.0.1.{i % 100 + 1}") for i in range(2000)]
+    found = detect(busy, until=T0 + 120)
+    assert [(d["type"], d["src_ip"], d["dst_ip"]) for d in found] == [("dos", None, SERVER)]
