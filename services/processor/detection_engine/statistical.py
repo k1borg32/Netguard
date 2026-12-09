@@ -6,6 +6,10 @@ window counts as zero). A new window is scored per feature as z = (value - mean)
 * volume features (flows, packets, bytes) above the threshold -> `abnormal_traffic`
 * only connection-structure features (unique ports / hosts) above it -> `unknown` (anomalous, no known class)
 
+Since week 7 (DQ-02, Docs/TestReport 3.5): volume features are scored as log(1 + value) when `log_volume` is on,
+so one large transfer of a quiet workstation is a few standard deviations away instead of hundreds, and a window
+only counts as abnormal if its value is also at least `min_increase_ratio` times the mean of the history.
+
 The engine runs this on closed windows only and skips it when a rule already fired for the source in that period.
 No score before `min_baseline_windows` windows of history. Anomalous windows are not added to the history, so an
 attack does not become the new normal. A source quiet for longer than the whole history starts
@@ -24,6 +28,7 @@ from .windows import SourceWindow
 
 VOLUME = ("flows", "packets", "bytes")
 STRUCTURE = ("unique_dst_ports", "unique_dst_ips")
+LOG_STD_FLOOR = 0.5  # on the log scale: z = 3 over a steady history needs about 4.5x the usual volume
 
 
 def window_features(w: SourceWindow) -> dict[str, float]:
@@ -40,9 +45,10 @@ def window_features(w: SourceWindow) -> dict[str, float]:
 class Score:
     feature: str
     value: float
-    mean: float
-    std: float
+    mean: float  # mean of the raw values, for the explanation and the minimum increase
+    std: float  # on the scale the z-score is computed on (log for volume features with log_volume)
     z: float
+    log: bool = False
 
 
 class SourceBaseline:
@@ -69,17 +75,26 @@ class SourceBaseline:
         self.history.append(values)
         self.last_start = start
 
-    def scores(self, values: dict[str, float], start: float, size_s: int) -> tuple[list[Score], int]:
+    def scores(
+        self, values: dict[str, float], start: float, size_s: int, log_volume: bool = False
+    ) -> tuple[list[Score], int]:
         hist = self._history_at(start, size_s, values)
         out = []
         for feature, value in values.items():
-            col = [h[feature] for h in hist]
+            raw = [h[feature] for h in hist]
+            raw_mean = sum(raw) / len(raw) if raw else 0.0
+            log = log_volume and feature in VOLUME
+            col = [math.log1p(x) for x in raw] if log else raw
+            x = math.log1p(value) if log else value
             mean = sum(col) / len(col) if col else 0.0
-            std = math.sqrt(sum((x - mean) ** 2 for x in col) / len(col)) if col else 0.0
-            # floor: a perfectly steady history (std 0) must not turn one extra flow into an infinite z;
-            # sqrt(mean) is the spread of a count that fluctuates randomly (Poisson)
-            std = max(std, math.sqrt(mean), 0.1 * mean, 1.0)
-            out.append(Score(feature, value, mean, std, (value - mean) / std))
+            std = math.sqrt(sum((c - mean) ** 2 for c in col) / len(col)) if col else 0.0
+            if log:
+                std = max(std, LOG_STD_FLOOR)
+            else:
+                # floor: a perfectly steady history (std 0) must not turn one extra flow into an infinite z;
+                # sqrt(mean) is the spread of a count that fluctuates randomly (Poisson)
+                std = max(std, math.sqrt(mean), 0.1 * mean, 1.0)
+            out.append(Score(feature, value, raw_mean, std, (x - mean) / std, log))
         return out, len(hist)
 
 
@@ -93,16 +108,17 @@ class ZScoreDetector:
         if b is None:
             return []
         values = window_features(w)
-        scores, n_hist = b.scores(values, start, self.cfg.window_s)
+        scores, n_hist = b.scores(values, start, self.cfg.window_s, self.cfg.log_volume)
         if n_hist < self.cfg.min_baseline_windows:
             return []
         thr = self.cfg.zscore_threshold
-        by_name = {s.feature: s for s in scores}
-        volume = max((by_name[f] for f in VOLUME), key=lambda s: s.z)
-        structure = max((by_name[f] for f in STRUCTURE), key=lambda s: s.z)
-        if volume.z >= thr:
+        # a feature counts only if it is above the threshold AND clearly above the usual level
+        hits = [s for s in scores if s.z >= thr and s.value >= self.cfg.min_increase_ratio * s.mean]
+        volume = max((s for s in hits if s.feature in VOLUME), key=lambda s: s.z, default=None)
+        structure = max((s for s in hits if s.feature in STRUCTURE), key=lambda s: s.z, default=None)
+        if volume is not None:
             det_type, top = "abnormal_traffic", volume
-        elif structure.z >= thr:
+        elif structure is not None:
             det_type, top = "unknown", structure
         else:
             return []
@@ -112,6 +128,8 @@ class ZScoreDetector:
             baseline_mean=round(top.mean, 3),
             baseline_std=round(top.std, 3),
             zscore=round(top.z, 3),
+            zscore_scale="log" if top.log else "linear",
+            increase=round(top.value / top.mean, 3) if top.mean else top.value,
             baseline_windows=n_hist,
         )
         return [
@@ -124,8 +142,12 @@ class ZScoreDetector:
                 threshold=thr,
                 explanation=(
                     f"{src} had {int(top.value)} {top.feature.replace('_', ' ')} in {self.cfg.window_s} s; "
-                    f"its last {n_hist} windows averaged {top.mean:.1f} (std {top.std:.1f}), "
-                    f"z-score {top.z:.1f} (threshold {thr})."
+                    f"its last {n_hist} windows averaged {top.mean:.1f}"
+                    + (
+                        f", z-score of log(1 + value) {top.z:.1f} (threshold {thr})."
+                        if top.log
+                        else f" (std {top.std:.1f}), z-score {top.z:.1f} (threshold {thr})."
+                    )
                 ),
                 features=features,
             )

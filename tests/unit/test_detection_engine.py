@@ -213,6 +213,26 @@ def test_suspicious_pattern_ignores_known_hosts():
     assert "suspicious_pattern" not in types(again)
 
 
+def test_fast_port_scan_is_not_also_a_dos():
+    """Week 7 (DQ-01): 600 ports of one host in half a second cross both the port scan and the DoS threshold;
+    it is reported once, as the port scan. A flood without the many ports is still a DoS."""
+    scan = [flow(T0 + 0.5 + i / 2000, dport=1 + i) for i in range(600)]
+    assert types(run(DetectionEngine(cfg()), scan, until=T0 + 12)) == ["port_scan"]
+    flood = [flow(T0 + 0.5 + i / 2000) for i in range(600)]
+    assert types(run(DetectionEngine(cfg()), flood, until=T0 + 12)) == ["dos"]
+
+
+def test_dos_packets_of_a_long_flow_are_spread_over_its_duration():
+    """Week 7 (DQ-02): a 2-minute download with 511,681 packets (the Monday case) counts only the packets of its
+    first second in the 1 s DoS window, so it is no DoS. The same packets in a 10 ms flow are."""
+    download = flow(T0 + 0.5, packets=511_681)
+    download["duration_ms"] = 120_000.0
+    assert "dos" not in types(run(DetectionEngine(cfg()), [download], until=T0 + 12))
+    burst = flow(T0 + 0.5, packets=511_681)
+    (dos,) = [d for d in run(DetectionEngine(cfg()), [burst], until=T0 + 12) if d["type"] == "dos"]
+    assert dos["features"]["packets"] == 511_681
+
+
 # ---- statistical method (F07) ----
 
 
@@ -263,6 +283,43 @@ def test_rule_wins_over_statistical():
     steady(e, 10)
     scan = [flow(T0 + 601, dport=p) for p in range(1, 201)]
     assert types(run(e, scan, until=T0 + 661.5)) == ["port_scan"]
+
+
+def bursty(e, windows, src="10.0.0.5"):
+    """A workstation that is busy every other minute and quiet in between (quiet windows count as zero)."""
+    for k in range(0, windows, 2):
+        ws = T0 + 60 * k
+        run(e, [flow(ws + i * 2, src=src) for i in range(30)], until=ws + 121.5)
+
+
+@pytest.mark.parametrize("log_volume,expected", [(True, []), (False, ["abnormal_traffic"])])
+def test_one_large_transfer_of_a_bursty_source(log_volume, expected):
+    """Week 7 (DQ-02): one 1.5 MB transfer in a minute of a workstation that usually moves 15 kB or nothing.
+    On raw bytes that is a z-score of about 200 (the false alarms of the Monday file), on log(1 + bytes) about 2."""
+    e = DetectionEngine(cfg(**{"statistical.log_volume": log_volume}))
+    bursty(e, 10)
+    minute = [flow(T0 + 600 + i * 2) for i in range(30)]
+    minute[0]["bytes"] = 1_500_000
+    assert types(run(e, minute, until=T0 + 661.5)) == expected
+
+
+@pytest.mark.parametrize("min_increase,expected", [(2.0, []), (0.0, ["unknown"])])
+def test_minimum_increase(min_increase, expected):
+    """Week 7: 140 ports where there are always 100 is z = 4, but only 1.4x the usual level, so not abnormal."""
+    e = DetectionEngine(cfg(**{"statistical.min_increase_ratio": min_increase}))
+    for k in range(10):
+        ws = T0 + 60 * k
+        run(e, [flow(ws + i * 0.6, dport=1 + i) for i in range(100)], until=ws + 61.5)
+    odd = [flow(T0 + 600 + i * 0.42, dport=1 + i) for i in range(140)]
+    assert types(run(e, odd, until=T0 + 661.5)) == expected
+
+
+def test_statistical_detection_says_its_scale():
+    e = DetectionEngine(cfg())
+    steady(e, 10)
+    (ab,) = [d for d in run(e, [flow(T0 + 600 + i * 0.15) for i in range(400)], until=T0 + 661.5)]
+    assert ab["features"]["zscore_scale"] == "log" and ab["features"]["increase"] >= 2.0
+    assert "log(1 + value)" in ab["explanation"]
 
 
 def test_history_restarts_after_long_silence():

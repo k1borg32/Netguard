@@ -54,6 +54,8 @@ class StatisticalCfg:
     baseline_window_s: int
     min_baseline_windows: int
     zscore_threshold: float
+    log_volume: bool
+    min_increase_ratio: float
 
     @property
     def history_len(self) -> int:
@@ -108,6 +110,13 @@ def _num(sec: dict, key: str, path: str, *, integer: bool = False, minimum: floa
         raise ConfigError(f"{path}.{key}: expected {'an integer' if integer else 'a number'}, got {v!r}")
     if v < minimum or (strict and v == minimum):
         raise ConfigError(f"{path}.{key}: must be {'>' if strict else '>='} {minimum}, got {v}")
+    return v
+
+
+def _flag(sec: dict, key: str, path: str, *, default: bool) -> bool:
+    v = sec.get(key, default)
+    if not isinstance(v, bool):
+        raise ConfigError(f"{path}.{key}: expected true or false, got {v!r}")
     return v
 
 
@@ -217,6 +226,12 @@ def parse_config(raw: Any) -> DetectionConfig:
             baseline_window_s=baseline_s,
             min_baseline_windows=min_windows,
             zscore_threshold=float(_num(st, "zscore_threshold", "statistical")),
+            log_volume=_flag(st, "log_volume", "statistical", default=False),
+            min_increase_ratio=float(
+                _num(st, "min_increase_ratio", "statistical", minimum=0, strict=False)
+                if "min_increase_ratio" in st
+                else 0.0
+            ),
         ),
         severity=levels,
         alerts=AlertCfg(

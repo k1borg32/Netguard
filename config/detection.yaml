@@ -33,6 +33,8 @@ statistical:               # F07, method "statistical": per-source z-score again
   baseline_window_s: 600   # history = the last 600 s of closed windows (10 windows of 60 s)
   min_baseline_windows: 10 # no statistical detection before this many windows of history
   zscore_threshold: 3.0
+  log_volume: true         # W7: flows/packets/bytes scored as log(1 + x); raw bytes made ~200 false detections/h (DQ-02)
+  min_increase_ratio: 2.0  # W7: and the value must be at least 2x the history's mean to count as abnormal
 
 severity:                  # ratio = observed / threshold (z / zscore_threshold for the statistical method)
   LOW: 1.0                 # the highest level whose value is <= ratio wins

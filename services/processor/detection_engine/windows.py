@@ -21,6 +21,18 @@ from typing import Generic, TypeVar
 MAX_TRACE_IDS = 20  # detection.v1.json allows 50
 
 
+def packets_in_window(flow: dict, window_end: float) -> int:
+    """The packets of a flow that fall into the window where it starts, spread evenly over its duration (week 7,
+    DQ-02): a 2-minute download is not counted as all of its packets in its first second. Used by the DoS packet
+    check only; the volume features of the statistical method keep the whole flow."""
+    packets = flow["packets"]
+    duration_s = float(flow.get("duration_ms") or 0.0) / 1000.0
+    inside_s = window_end - float(flow["ts_start"])
+    if duration_s <= inside_s:
+        return packets
+    return round(packets * inside_s / duration_s)
+
+
 @dataclass
 class _Evidence:
     first_ingested_at: float = float("inf")
@@ -48,10 +60,10 @@ class SourceWindow(_Evidence):
     dst_ports: set[int] = field(default_factory=set)
     dst_ips: set[str] = field(default_factory=set)
     conns_per_dst: Counter[str] = field(default_factory=Counter)
-    packets_per_dst: Counter[str] = field(default_factory=Counter)
+    packets_per_dst: Counter[str] = field(default_factory=Counter)  # packets inside this window (DoS check)
     attempts_per_service: Counter[tuple[str, int]] = field(default_factory=Counter)
 
-    def add(self, flow: dict, login_services: frozenset[int]) -> None:
+    def add(self, flow: dict, login_services: frozenset[int], window_end: float) -> None:
         dst, port = flow["dst_ip"], flow["dst_port"]
         self.flows += 1
         self.packets += flow["packets"]
@@ -59,7 +71,7 @@ class SourceWindow(_Evidence):
         self.dst_ports.add(port)
         self.dst_ips.add(dst)
         self.conns_per_dst[dst] += 1
-        self.packets_per_dst[dst] += flow["packets"]
+        self.packets_per_dst[dst] += packets_in_window(flow, window_end)
         if port in login_services:
             self.attempts_per_service[(dst, port)] += 1
         self._touch(flow)
@@ -70,12 +82,12 @@ class TargetWindow(_Evidence):
     """Traffic towards one target in one window, from every source this instance sees (DDoS-like check)."""
 
     flows: int = 0
-    packets: int = 0
+    packets: int = 0  # packets inside this window (DoS check)
     conns_per_src: Counter[str] = field(default_factory=Counter)
 
-    def add(self, flow: dict) -> None:
+    def add(self, flow: dict, window_end: float) -> None:
         self.flows += 1
-        self.packets += flow["packets"]
+        self.packets += packets_in_window(flow, window_end)
         self.conns_per_src[flow["src_ip"]] += 1
         self._touch(flow)
 

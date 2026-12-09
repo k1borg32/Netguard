@@ -39,6 +39,8 @@ class DetectionEngine:
         self._profile_wall: dict[str, float] = {}
         # src -> latest end of a window in which a rule fired (an `unknown` there would only repeat it)
         self.rule_hits: dict[str, float] = {}
+        # src -> latest end of a window in which the port scan rule fired (a fast scan is not also a DoS)
+        self.scan_hits: dict[str, float] = {}
         self.flows = 0
         self.bad_flows = 0
         self.late_flows = 0
@@ -53,6 +55,7 @@ class DetectionEngine:
             # check everything the windows read before touching any of them, so a bad flow changes nothing
             if not all(isinstance(flow[k], int | float) for k in ("dst_port", "packets", "bytes", "ingested_at")):
                 raise TypeError
+            float(flow.get("duration_ms") or 0.0)  # read by the DoS packet share
             flow["trace_id"]  # noqa: B018
             login = self.cfg.brute_force.services
             late = False
@@ -61,12 +64,12 @@ class DetectionEngine:
                 if w is None:
                     late = True
                 else:
-                    w.add(flow, login)
+                    w.add(flow, login, store.window_start(ts) + store.size_s)
             t = self.targets.get(dst, ts, wall_now)
             if t is None:
                 late = True
             else:
-                t.add(flow)
+                t.add(flow, self.targets.window_start(ts) + self.targets.size_s)
         except (KeyError, TypeError, ValueError):
             self.bad_flows += 1
             return False
@@ -78,13 +81,15 @@ class DetectionEngine:
 
     def evaluate(self, wall_now: float) -> list[dict]:
         out: list[dict] = []
-        # ascending window size: the 10 s rules have set rule_hits before the 60 s statistical window closes
-        for size, store in self.sources.items():
+        # port scan window first (a scan is not also a DoS), then ascending size: the 10 s rules have set
+        # rule_hits before the 60 s statistical window closes
+        stores = sorted(self.sources.items(), key=lambda kv: (kv[0] != self.cfg.port_scan.window_s, kv[0]))
+        for size, store in stores:
             for src, start, w in store.pop_closed(wall_now):
                 out += self._source_window(size, src, start, w, wall_now, final=True)
         for dst, start, w in self.targets.pop_closed(wall_now):
             out += self._emit(w, start, self.targets.size_s, rules.dos_on_target(self.cfg, dst, w), wall_now)
-        for size, store in self.sources.items():
+        for size, store in stores:
             for src, start, w in store.dirty():
                 out += self._source_window(size, src, start, w, wall_now, final=False)
         for dst, start, w in self.targets.dirty():
@@ -99,8 +104,13 @@ class DetectionEngine:
         c = self.cfg
         found: list[Finding] = []
         if size == c.port_scan.window_s:
-            found += rules.port_scan(c, src, w)
-        if size == c.dos.window_s:
+            scans = rules.port_scan(c, src, w)
+            if scans:
+                self.scan_hits[src] = max(self.scan_hits.get(src, float("-inf")), start + size)
+            found += scans
+        if size == c.dos.window_s and self.scan_hits.get(src, float("-inf")) <= start:
+            # week 7 (DQ-01): a fast port scan also makes hundreds of connections to one host; it is reported
+            # once, as the port scan, not again as a DoS from the same source in the same period
             found += rules.dos_from_source(c, src, w)
         if size == c.brute_force.window_s:
             found += rules.brute_force(c, src, w)
@@ -183,6 +193,7 @@ class DetectionEngine:
             del self._profile_wall[src]
             self.profiles.pop(src, None)
             self.rule_hits.pop(src, None)
+            self.scan_hits.pop(src, None)
 
     def stats(self) -> dict[str, int]:
         return {
