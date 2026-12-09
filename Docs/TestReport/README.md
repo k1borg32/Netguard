@@ -1,7 +1,7 @@
 # NetGuard - Test Report
 
-Started in week 4 (2026-11-03) with the first performance baseline, updated after every test campaign. Owner: Vlad
-(M5). What we test and why is in the [test plan](../TestPlan/README.md); this report has the results. The status of
+Started in week 4 (2026-11-03) with the first performance baseline, updated after every test campaign, last on
+2026-12-08 (section 6). Owner: Vlad (M5). What we test and why is in the [test plan](../TestPlan/README.md); this report has the results. The status of
 every test case is also in the test plan, section 12.
 
 ## 1. Automated tests on `main`
@@ -131,6 +131,32 @@ At 1,000 flows/s run 1 had no late flows and a maximum lag of 300 / 701 messages
 | PT-02 | 5,000 flows/s for 5 min | lag does not grow, nothing lost | nothing lost; persister lag up to 180,000 messages; 4.7 % late flows | fail | laptop; re-test after the persister changes and in week 8 |
 | PT-03 | latency at 5,000 flows/s | p95 at most 3 s | p95 1.24 s, rules p50 0.02 s | pass (indicative) | official run in week 8; late flows are not in this number |
 | PT-06 | CPU and memory per container | reported, no container at its limit | database 82 % of a core on average, 1.4 GiB; the rest below 45 % of a core | pass (baseline) | compose sets no memory limits; total far below the 7.6 GiB of Docker |
+
+### 2.6 Re-run at 5,000 flows/s after #76 (week 6)
+
+Since #76 (Jakub) the persister writes each batch of flows with `COPY` into a temporary table and moves it into
+`network_flows` with one statement, instead of one insert per flow. Re-run on 2026-11-18 on the same laptop and Docker
+settings, main at `c5207ab`, with the script of #71 (it checks that a run can be used: this one can). Only the
+5,000 flows/s step, 1 min warm-up and 5 min measured, on a fresh stack.
+
+| | Week 4 (run 2) | Week 6, after #76 |
+|---|---|---|
+| Sent / stored / lost | 1,791,000 / 1,791,000 / 0 | 1,795,500 / 1,795,500 / 0 |
+| Late flows | 84,348 (4.7 %) | 5,018 (0.3 %) |
+| Max lag processor / persister | 57,080 / 179,772 | 13,083 / 58,008 |
+| Persister lag growth during the 5 min | grows, catches up only after the load | 17 messages/s (0.3 % of the rate) |
+| Caught up after the load | 58 s | 2 s |
+| Detection latency p95 / max | 1.24 s / 5.80 s | 0.12 s / 1.11 s |
+| CPU avg / max: database, persister | 82 / 119 %, 17 / 30 % | 26 / 85 %, 8 / 21 % |
+
+- **The persister keeps up now.** The database needs a third of the CPU of week 4, the persister lag stays around
+  3,500 messages (median, under a second of data) with short peaks up to 58,008 in 10 of the 60 samples, and it is
+  gone 2 s after the load. PT-02 passes on the laptop.
+- With less load on the laptop the processor falls behind less too (13,083 instead of 57,080), so far fewer flows
+  arrive after their window has closed (0.3 % instead of 4.7 %). The late-flow defect itself is still open.
+- **Not the same conditions as week 4:** a fresh stack and only the 5,000 step, while in week 4 it came after the 100
+  and 1,000 steps (about 395,000 rows already stored). No z-score detections either, they need 10 minutes of history,
+  so the latency is the rules only. The week 8 campaign repeats the whole ladder on the fixed machine.
 
 ## 3. Detection quality (week 5)
 
@@ -356,7 +382,68 @@ at a z-score threshold of 3, 8.4 at 10, 6.1 at 15 and still 3.9 with 7 HIGH/CRIT
 | DQ-06 | split scan, scan just below the threshold, slow scan, scan in heavy traffic | behaviour documented, misses explained | split scan and 99 ports per window missed, slow scan found as `unknown`, scan in heavy traffic found | pass | `tests/unit/test_detection_hard_cases.py` |
 | DQ-08 | content of every detection | features, threshold or deviation, window, source/destination, severity, confidence | all 5,545 detections complete | pass | `tests/quality/check_content.py` |
 
-## 4. Defects found
+## 4. API and security tests (week 6)
+
+Test cases API-03 to API-08 and SEC-03 to SEC-07 (test plan 3.4) and IT-06, run on 2026-11-18 on the laptop of 2.1:
+main at `c5207ab` (after #74, #75 and #76) with the new tests.
+
+### 4.1 How it was tested
+
+- Most of the API behaviour was already covered by Jakub's integration tests (`services/api/tests/integration`, 315
+  tests against their own TimescaleDB in Docker): filters, paging, 404 and 422, both roles, missing and malformed
+  tokens per endpoint. The API test cases point to them in the table below.
+- New `services/api/tests/integration/test_security.py` goes over every route at once (19 protected, 3 public). Its
+  route list is compared with the OpenAPI schema, so a new route has to be added to it and gets the same checks:
+  - SEC-03: every protected route without a token
+  - SEC-04: the 4 admin operations (register a user, create, change and activate a detection configuration) with the
+    token of a regular user
+  - SEC-05: every protected route with 4 bad tokens: expired (signed with the server key), the admin's user id put into
+    the user's token under the old signature, signed with another key, and unsigned (`alg: none`)
+  - SEC-06: 10 injection strings (SQL, script, path, 5,000 characters, non-ASCII) in 19 query parameters of the 5 list
+    endpoints, 190 requests, with one stored row in every table, so a filter turned into "always true" would return it
+- New `tests/integration/test_trace.py` (IT-06): a port scan sent to the broker, every flow with its own trace id,
+  then the detection in the database, in the API and in the service logs. Run with the other full-stack tests on a
+  fresh stack: 17 passed. In week 9 it was replaced by `tests/integration/test_trace_id.py` from #83, which does the
+  same with an imported file (section 6).
+
+### 4.2 Test cases
+
+| ID | Scenario | Expected | Actual | Status | Comment |
+|---|---|---|---|---|---|
+| API-03 | filters by time, type, severity and source | only matching rows | every filter alone and combined selects only matching rows, the total matches | pass | `test_list_detections.py`, `test_alerts.py`, `test_flows.py` |
+| API-04 | flow list and flow details | correct data, 404 for an unknown id | all fields, stable paging, 404 for an unknown flow | pass | `test_flows.py` |
+| API-05 | summary and time series | numbers match the database | counts per range and per bucket match the inserted rows | pass | `test_dashboard_summary.py`, `test_dashboard_timeseries.py` |
+| API-07 | admin changes a threshold | the new value is used by the detection engine | the API stores and activates the new configuration, but the processor reads only `config/detection.yaml` at start-up | partly | needs runtime configuration in the processor (F16, M2) |
+| API-08 | acknowledge an alert | status changes and is stored | stored, a second acknowledge changes nothing, concurrent ones keep the first time | pass | `test_alerts.py` |
+| SEC-03 | request without a token | 401 | 401 on 16 of 19 protected routes; the detection list, details and flows answer without a token | fail | their description says "No token needed for now" |
+| SEC-04 | regular user on the admin operations | 403 | 403 on all 4, no row changed | pass | `test_security.py` |
+| SEC-05 | tampered or expired token | 401 | 401 for all 4 bad tokens on the 16 routes that check the token, also for the user with the admin's id | pass | the 3 detection routes don't check tokens (SEC-03) |
+| SEC-06 | injection strings in query parameters | 422 or empty result, no 500, no SQL error | 190 requests: only 422 or empty results, no database text in any response, tables intact | pass | `test_security.py` |
+| SEC-07 | too many requests from one client | 429 after the limit | the API has no rate limiting | blocked | M3, test when the limit exists |
+| IT-06 | follow one trace id | in the logs of every service and in the detection | in the detection (database and API) and in the processor's detection log line; the persister logs only "batch written", without trace ids | partly | that check was marked as expected to fail; pass since #82 (section 6) |
+
+### 4.3 What it shows
+
+1. **The token check holds where it exists.** No route that checks the token accepted an expired, edited, wrongly
+   signed or unsigned token, and a regular user can't use the admin operations. Editing the user id in a token to the
+   admin's doesn't work either.
+2. **The detection routes are public.** Anyone who can reach port 8000 reads every detection with its IP addresses,
+   features and flows. The API is only bound to 127.0.0.1, so on our laptops this stays local, but it fails NFR06.
+   When the routes get the check, IT-02 and IT-06 (they read detections without a token) need a login, and the
+   expected-to-fail marks in `test_security.py` start failing until they are removed, so nobody forgets them.
+3. **Injection strings never caused an error.** Enums, addresses and times are checked by the API (422), free-text
+   filters just find nothing.
+4. **Tracing stops at the processor.** `make trace ID=<id>` finds the processor's detection line, but not where the
+   persister stored it, and the importer logs trace ids only for rejected rows (F15).
+
+### 4.4 Next steps
+
+- API and persister (M3): token check on the detection routes (with a login in IT-02 and IT-06), rate limiting for
+  SEC-07, a log line with the trace id when the persister stores a detection.
+- Processor (M2): use the active configuration from the database (API-07, F16).
+- M5: SEC-07 test when the limit exists, API-09 (Schemathesis) in week 9.
+
+## 5. Defects found
 
 | Found | Defect | Effect | Status |
 |---|---|---|---|
@@ -369,3 +456,54 @@ at a z-score threshold of 3, 8.4 at 10, 6.1 at 15 and still 3.9 with 7 HIGH/CRIT
 | week 5, detection quality | a fast port scan also fires the DoS rule | 176 wrong DoS detections next to the port scan (DQ-01) | open (M2) |
 | week 5, detection quality | the z-score method compares raw bytes and packets with the history of a source | about 200 false detections per hour on normal traffic, most of them HIGH/CRITICAL (DQ-02) | open (M2) |
 | week 5, CIC-IDS2017 data | some flows are recorded server -> client | false port scan on normal traffic, the DDoS also seen from the victim (DQ-01) | to decide (M1, M5) |
+| week 6, API tests | the detection list, details and flows answer without a token | anyone who reaches the API reads detections with their IP addresses (SEC-03) | fixed in #82, SEC-03 passes |
+| week 6, API tests | no rate limiting in the API | SEC-07 blocked; nothing limits repeated requests, for example password guessing on the login | fixed in #82, SEC-07 passes |
+| week 6, IT-06 | the persister logs whole batches without trace ids | `make trace` doesn't show where a detection was stored (F15) | fixed in #82, checked by IT-06 |
+| week 6, API-07 | a threshold changed through the API is stored but not used, the processor reads only `detection.yaml` at start-up | thresholds can't be changed at runtime yet (F16) | open (M2) |
+| week 9, SEC-07 | the rate limiter of #82 never counted a request: in FastAPI 0.143 a route inside a nested router has only its own part of the path (`/login`), so the check for `/api/v1/` returned early | no protection against password guessing or request floods, although the limits were configured | fixed in #82 (the request path is used), SEC-07 passes |
+| week 9, npm audit | react-router 8.5.0 has two high advisories (GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj) | both are in server rendering and the turbo-stream decoder, which the dashboard doesn't use | updated to 8.5.3 (#81) |
+
+## 6. Re-test after the last pull requests (week 9)
+
+On 2026-12-08 the four open pull requests (#78, #81, #82, #83) were merged together on a local branch on top of main
+(`fae5ceb`), with the fixes below, and every suite was run on the laptop of 2.1. The full stack ran as its own
+Compose project on a fresh database.
+
+| Suite | Where | Tests | Result |
+|---|---|---|---|
+| Unit | `tests/unit`, `services/api/tests/unit` | 340 (2 skipped) | pass, 66 % line coverage |
+| API integration (own TimescaleDB in Docker) | `services/api/tests/integration` | 458 | pass |
+| Full stack | `pytest -m stack` | 15 | pass |
+| Kill 1 of 2 processors, then the port scan tests again (RT-01 smoke) | as the CI step | 3 | pass |
+| Dashboard components | `services/dashboard/src` | 78 | pass |
+| Dashboard end to end (ST-02, first part) | `services/dashboard/e2e` (Playwright) | 1 | pass |
+| Dependency audit (SEC-10) | pip-audit on the 5 service requirement files, npm audit | | nothing left after react-router 8.5.3 |
+
+### 6.1 What changed
+
+- **SEC-03 and SEC-05 pass** on all 19 protected routes: the detection list, details and flows check the token since
+  #82, so the expected-to-fail marks in `test_security.py` are removed.
+- **SEC-07 failed first.** #82 added the limits, but the two new tests still got 200 after the limit. The limiter
+  checks that the path starts with `/api/v1/`, and in FastAPI 0.143 the route of a nested router only has its own
+  part of the path (`/login`), so it returned before counting anything, on every route. With the request path it
+  works: 429 with `Retry-After` after 10 logins per minute from one address (also with the right password) and after
+  120 requests per minute of one user. The bug was not visible in CI because no test sent more requests than the limit.
+- **IT-06 passes with the persister step.** The "batch written" line of the persister has the trace ids of its flows
+  (#82), so the test now also finds the trace id there. It replaces `tests/integration/test_trace.py` from week 6; it
+  logs in with `API_ACCESS_TOKEN` like IT-02.
+- **SEC-10:** pip-audit found nothing. npm audit found the two react-router advisories of section 5; the dashboard is
+  a client-side app without server rendering, so they don't affect it, but the update is a patch release.
+- R5 is closed: the persister reconnects after the database connection drops (#82).
+
+### 6.2 Still open at the end of the project
+
+- Detection quality: DQ-01 and DQ-02 fail as in section 3. The tuning proposals of 3.6 were not implemented.
+- API-07 / F16: thresholds changed through the API are stored, but the processor only reads `config/detection.yaml`.
+- Late flows (2.3, R14) and the persister crash on a malformed message (RT-06).
+- Not run: the performance ladder above 5,000 flows/s and with 3 processors (PT-03 to PT-05), the resilience
+  scenarios RT-02 to RT-07 and SEC-12 (OWASP ZAP). Only RT-01 runs, as the kill-one smoke in CI. The Playwright
+  scenarios for the rest of ST-02, ST-04, ST-05 and SEC-08 come with #86 (M4) and were not part of this re-test.
+- The Playwright suite logs in about 7 times per run, and behind the dashboard's nginx all logins count as one address
+  for the limit of 10 per minute. Two runs within a minute, or many retries, get 429 on the login.
+- With the limiter working, one user gets about 50 requests per minute from an open overview page (4 requests every
+  5 s), so more than two dashboard tabs of the same user can reach the limit of 120.

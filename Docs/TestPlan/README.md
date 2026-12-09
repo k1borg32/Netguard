@@ -1,7 +1,16 @@
-# NetGuard - Test Plan v0.5
+# NetGuard - Test Plan v0.7
 
-Version 0.5, week 5 (2026-11-09), after the first detection quality run. Owner: Vlad (M5, Infrastructure, Testing &
-DevOps). Next update: week 6 (after the tuning of the detection and the API tests).
+Version 0.7, week 9 (2026-12-08), after the last pull requests were merged together. Owner: Vlad (M5,
+Infrastructure, Testing & DevOps).
+
+Changes in v0.7: SEC-03, SEC-05 and SEC-07 pass after token checks on the detection routes and rate limiting (#82);
+the xfail marks in `test_security.py` are gone and SEC-07 has two tests (login and per-user limit); IT-06 also checks
+the persister log, which has the trace ids of every batch since #82, and sends a token to the API; R5 closed
+(persister reconnects, #82); first Playwright test in CI (#81, ST-02).
+
+Changes in v0.6: API and security tests run (API-03 to API-08, SEC-03 to SEC-07, results in the test report,
+section 4); `services/api/tests/integration/test_security.py` checks every route at once; IT-06 automated; state of
+the components in week 6 (2.1).
 
 Changes in v0.5: first detection quality results, in the test report (section 3); episodes with fewer than 10 flows
 left out of recall, macro F1 over the classes with labelled episodes, threshold sweep and content check scripts,
@@ -41,15 +50,15 @@ References:
 
 ### 2.1 Test items
 
-| Component | Code | Owner | State in week 4 |
+| Component | Code | Owner | State in week 6 |
 |---|---|---|---|
 | Load generator (test tooling, not part of the product) | `services/loadgen` | M5 | normal traffic + port scan, used by CI and the performance tests |
-| PCAP / flow-file importer | `services/importer` | M1 | CSV and PCAP import (#51), CIC-IDS2017 converter, manifests and replay mode (#63) |
+| PCAP / flow-file importer | `services/importer` | M1 | CSV and PCAP import (#51), CIC-IDS2017 converter, manifests and replay mode (#63), robustness (#73), small attack test files (#75) |
 | Broker + message contracts | Redpanda, `libs/common` | M5 | working |
 | Flow processor / detection engine | `services/processor` | M2 | 1/10/60 s windows, four rules, z-score method, severity and alert policy (#62) |
-| Persister + database | `services/persister`, `db/` | M3 | writes flows, detections and alerts; schema by M3 (flows hypertable, detections, alerts, users) |
+| Persister + database | `services/persister`, `db/` | M3 | writes flows (in batches with `COPY` since #76), detections and alerts; schema by M3 (flows hypertable, detections, alerts, users) |
 | REST API | `services/api` | M3 | login (JWT), detections, flows, alerts, dashboard summary and time series, detection configuration (#50) |
-| Dashboard | `services/dashboard` | M4 | login and the overview page; trend charts (#68) and the alert screens next |
+| Dashboard | `services/dashboard` | M4 | login, overview with trend charts (#68), alert list and details with acknowledge (#70), history and flows screens (#74); settings screen in review (#77) |
 | Deployment and CI | `docker-compose.yml`, `.github/` | M5 | working, dashboard job and build cache added in week 2 |
 
 ### 2.2 In scope
@@ -323,11 +332,11 @@ table below. After the week-1 fixes the stack was rebuilt from scratch and the i
 
 | ID | Risk / finding | Impact | What we do |
 |---|---|---|---|
-| R1 | The Python pipeline may not reach 5,000 flows/s. Full JSON-schema validation alone costs about 0.12 ms per flow (measured), that is about 60 % of one CPU core at 5,000 flows/s. | NFR01 | week 4 baseline: 5,000 flows/s are reached without loss, but the persister and the database (5 indexes per flow row, a checkpoint every minute) fall behind (test report). Next: batch inserts with `COPY`, fewer indexes, larger `max_wal_size`; validate everything at the edge (importer, load generator) instead of again in every consumer; batch DB writes; scale the processor |
+| R1 | The Python pipeline may not reach 5,000 flows/s. Full JSON-schema validation alone costs about 0.12 ms per flow (measured), that is about 60 % of one CPU core at 5,000 flows/s. | NFR01 | week 4 baseline: 5,000 flows/s are reached without loss, but the persister and the database (5 indexes per flow row, a checkpoint every minute) fall behind (test report). Week 6: with `COPY` (#76) the persister keeps up at 5,000 flows/s on the laptop (test report 2.6). Still to try if needed: fewer indexes, larger `max_wal_size`; validate everything at the edge (importer, load generator) instead of again in every consumer; scale the processor |
 | R2 | Vision v1.1 measures NFR02 from the last flow that contributed to a detection, but the detection contract only has `first_ingested_at`. Measured from the first flow, the latency contains the whole window (>= 10 s for a 10 s window), so 3 s can never pass. | NFR02 can't be measured correctly yet | week 2: `last_ingested_at` in the detection contract, DB column and `detection_latency` view (PR #44). Still open: a rule that fires only when its window closes adds up to one window to the latency, so M2 fires rules as soon as the threshold is crossed |
 | R3 | One malformed message on `flows.raw` makes the consumers crash in a loop (processor: missing field -> KeyError; persister: invalid IP -> DB error). The offset is never committed, so they read the same message again after every restart. Reproduced in week 1. | pipeline stops (critical) | importer and load generator validate everything they send (the importer puts rejected records on `flows.deadletter`, PR #51); consumers isolate a failing record (skip it and put it on `flows.deadletter`, which exists but is unused) instead of crashing; RT-06, SEC-01 |
 | R4 | Slow failover: after killing one of two processors its partitions waited 44 s (librdkafka default session timeout is 45 s). A crashed persister also blocked its own restart for about 45 s. The CI step "kill one processor" waits only 40 s, so it would fail about half of the time. | NFR04, flaky CI | session timeout lowered to 10 s in `libs/common` (week 1), to be re-measured with RT-01; the persister should close its consumer when it exits (M3) |
-| R5 | The persister crashes when the DB connection drops and does not reconnect (seen when the DB container was recreated). | data not stored until the restart | the restart policy covers it for now; reconnect with backoff in week 6 (M3); RT-04 |
+| R5 | The persister crashes when the DB connection drops and does not reconnect (seen when the DB container was recreated). | data not stored until the restart | closed: the persister reconnects after a DB connection failure (#82, M3); RT-04 |
 | R6 | Windows: compose recreated the DB container when started from `d:\netguard` instead of `D:\netguard` (bind-mount paths are part of the configuration). | unexpected restarts during a demo | documented in the README; `make scale` only touches the processor; later the init files can be built into the image |
 | R7 | The message contract still has the old four detection types, Vision v1.1 has the six classes from the spec (Abnormal Traffic and Suspicious Connection Pattern split, Unknown Anomaly added). | per-class quality for the six classes not possible yet | six classes in the contract in week 2 (PR #44), the dashboard already shows both old and new names |
 | R8 | Performance numbers depend on the laptop. | results not comparable | one fixed machine, conditions recorded |
@@ -422,9 +431,9 @@ which the test is planned. Automated tests carry their ID in the docstring.
 | IT-03 | PCAP import | F01, F02, F10 | flows on the broker and stored with `source = pcap` | `tests/integration/test_import.py` | pass |
 | IT-04 | One sample of every attack class from the labelled dataset | F04, F06 | the expected detection type end to end | procedure: [dataset doc, section 10](../ArchitectureDocument/dataset/README.md) | done: 2 of 3 classes detected, re-run after the converter fix in dataset doc 10.6 |
 | IT-05 | Same PCAP imported twice | F10, NFR04 | no duplicate flows | `tests/integration/test_import.py` | pass |
-| IT-06 | Follow one trace_id | F15, NFR08 | the trace_id of a flow from an imported file is found in the stored flow, in the processor log line of the detection, in the stored detection and in the API (details and flows of the detection) | `tests/integration/test_trace_id.py` | pass |
-| IT-07 | Stored detection | F08, F09 | type, severity, confidence, time, source, destination, ID, features and window present | | week 6 |
-| IT-08 | Alert created from a detection | F17 | alert with status `new` in the alert list, linked to its detection | | week 6 |
+| IT-06 | Follow one trace_id | F15, NFR08 | the trace_id of a flow from an imported file is found in the stored flow, in the processor log line of the detection, in the persister log line of the batch, in the stored detection and in the API (details and flows of the detection) | `tests/integration/test_trace_id.py` | pass |
+| IT-07 | Stored detection | F08, F09 | type, severity, confidence, time, source, destination, ID, features and window present | | not run as its own test: IT-06 and IT-09 read the stored detection, DQ-08 checks the content of every detection |
+| IT-08 | Alert created from a detection | F17 | alert with status `new` in the alert list, linked to its detection | `services/dashboard/e2e/import.e2e.ts` | pass as part of ST-02: the alert of an imported scan is in the list and opens with the explanation of its detection |
 | IT-09 | Port scan file (PCAP and flow file, a new attacker address in every run) through the stack | F01, F04, F06, F10 | flows stored with their source; a `port_scan` detection for the attacker within 90 s | `tests/integration/test_e2e_import.py` | pass |
 
 ### API tests (API)
@@ -433,13 +442,13 @@ which the test is planned. Automated tests carry their ID in the docstring.
 |---|---|---|---|---|
 | API-01 | Detection list | F11 | contains every field the dashboard uses | pass (`services/api/tests/integration`) |
 | API-02 | Invalid query parameters (`limit=0`, `-1`, `501`, `abc`) | NFR06 | 422, never 500 | pass (`services/api/tests/integration`) |
-| API-03 | Filters by time, type, severity and source | F13 | only matching rows | week 6 |
-| API-04 | Flow list and flow details | F11, UC-08 | correct data, 404 for unknown ID | week 6 |
-| API-05 | Statistics and metrics endpoints | F11 | numbers match the database | week 6 |
+| API-03 | Filters by time, type, severity and source | F13 | only matching rows | pass (`test_list_detections.py`, `test_alerts.py`, `test_flows.py` in `services/api/tests/integration`) |
+| API-04 | Flow list and flow details | F11, UC-08 | correct data, 404 for unknown ID | pass (`test_flows.py`) |
+| API-05 | Statistics and metrics endpoints | F11 | numbers match the database | pass (`test_dashboard_summary.py`, `test_dashboard_timeseries.py`) |
 | API-06 | Removed in v0.4 (simulator control, F14) | - | - | - |
-| API-07 | Change a threshold (admin) | F16 | new value used by the detection engine | week 6 |
-| API-08 | Acknowledge an alert | F17 | status changes and is stored | week 6 |
-| API-09 | Schemathesis on the OpenAPI schema | NFR06 | no 500 responses | week 9 |
+| API-07 | Change a threshold (admin) | F16 | new value used by the detection engine | partly: the API stores and activates the change (`test_detection_configurations.py`), the processor still reads only `detection.yaml` at start-up (F16 at runtime, M2) |
+| API-08 | Acknowledge an alert | F17 | status changes and is stored | pass (`test_alerts.py`) |
+| API-09 | Schemathesis on the OpenAPI schema | NFR06 | no 500 responses | not run (test report 6.2) |
 
 ### System tests (ST)
 
@@ -460,7 +469,7 @@ which the test is planned. Automated tests carry their ID in the docstring.
 | DQ-02 | False alarms on NORMAL | F06, F07, NFR11 | no HIGH/CRITICAL, at most 2 alerts per 10 min | fails in week 5 (19.7 alerts per 10 min), re-test in weeks 6 and 9 |
 | DQ-03 | Confusion matrix including `unknown` | F08, NFR11 | reported, errors analysed | pass in week 5, again in week 9 |
 | DQ-04 | Threshold sweep for every rule | F06, F16 | default thresholds justified by the curves | done in week 5 (`tests/quality/sweep.py`), 3 defaults to change; again after the tuning |
-| DQ-05 | Metrics on the held-out part of the dataset (not used for tuning) and on PCAP-SMALL | F01, F06, NFR11 | reported with error analysis | week 9 |
+| DQ-05 | Metrics on the held-out part of the dataset (not used for tuning) and on PCAP-SMALL | F01, F06, NFR11 | reported with error analysis | not run (test report 6.2) |
 | DQ-06 | Hard cases: scan split across two windows, slow scan just below the threshold, attack hidden in heavy normal traffic | F05, F06 | behaviour documented, misses explained | pass (`tests/unit/test_detection_hard_cases.py`) |
 | DQ-07 | Detection with the labels removed | F08 | exactly the same detections | pass (`tests/unit/test_detection_engine.py`) |
 | DQ-08 | Content of every detection | F09 | key features, threshold or deviation, window, source/destination, severity and confidence present | pass (`tests/quality/check_content.py`) |
@@ -470,10 +479,10 @@ which the test is planned. Automated tests carry their ID in the docstring.
 | ID | Test | Req. | Expected result | Status |
 |---|---|---|---|---|
 | PT-01 | Load ladder 100 / 1,000 / 5,000 / 10,000 flows/s and up, 1 processor | NFR01 | throughput, lag and resources per level, saturation point found | baseline done in week 4 (test report): stable at 1,000, at 5,000 the lag grows; week 8 |
-| PT-02 | 5,000 flows/s for 5 min | NFR01 | lag does not grow, nothing lost | fails on the laptop in week 4 (nothing lost, but the persister falls behind and 4.7 % of the flows come late); re-test after the persister changes and in week 8 |
+| PT-02 | 5,000 flows/s for 5 min | NFR01 | lag does not grow, nothing lost | failed on the laptop in week 4 (the persister fell behind, 4.7 % late flows); passes on the laptop in week 6 after `COPY` (#76): nothing lost, lag flat, caught up 2 s after the load, 0.3 % late (test report 2.6); official in week 8 |
 | PT-03 | Latency at 5,000 flows/s | NFR02 | p95 <= 3 s (p50, p99, max reported) | pass on the laptop in week 4 (p95 1.24 s), official in week 8 |
-| PT-04 | Saturation point with 1 vs 3 processor instances | NFR03 | higher with 3 instances | week 8 |
-| PT-05 | API under dashboard-like load (k6, 50 users) | F11 | p95 response time reported | week 8 |
+| PT-04 | Saturation point with 1 vs 3 processor instances | NFR03 | higher with 3 instances | not run (test report 6.2) |
+| PT-05 | API under dashboard-like load (k6, 50 users) | F11 | p95 response time reported | not run (test report 6.2) |
 | PT-06 | CPU and memory per container per load level | NFR01 | reported, no container hits its memory limit | baseline in week 4 (test report), week 8 |
 | PT-07 | Import of large files: 1,000,000-flow CSV and a 150 MB PCAP, importer alone and into the stack | NFR01, F01 | flows/s and peak memory reported; CSV import faster than 5,000 flows/s, memory does not grow with the file | `tests/performance/import_speed.py` | pass, see dataset doc 11 |
 
@@ -482,29 +491,29 @@ which the test is planned. Automated tests carry their ID in the docstring.
 | ID | Test | Req. | Expected result | Status |
 |---|---|---|---|---|
 | RT-01 | Kill 1 of 2 processor instances, then send a port scan to every partition | NFR03, NFR04 | the other instance takes over all partitions; detections for every partition within 40 s | week 8 (manual check in week 1: 44 s before the fix, R4) |
-| RT-02 | Processor process crashes inside its container | NFR04 | Docker restarts it and it rejoins the consumer group | week 8 |
-| RT-03 | Persister restart under load | F10, NFR04 | no flow lost, no duplicate detections | week 8 |
-| RT-04 | DB down for 30 s | NFR04 | API reports `degraded`; persister recovers; data complete afterwards | week 8 |
-| RT-05 | Broker down for 30 s | NFR04 | producers and consumers reconnect; nothing lost within the producer timeout | week 8 |
+| RT-02 | Processor process crashes inside its container | NFR04 | Docker restarts it and it rejoins the consumer group | not run (test report 6.2) |
+| RT-03 | Persister restart under load | F10, NFR04 | no flow lost, no duplicate detections | not run (test report 6.2) |
+| RT-04 | DB down for 30 s | NFR04 | API reports `degraded`; persister recovers; data complete afterwards | not run (test report 6.2) |
+| RT-05 | Broker down for 30 s | NFR04 | producers and consumers reconnect; nothing lost within the producer timeout | not run (test report 6.2) |
 | RT-06 | Malformed message on `flows.raw` | NFR04, NFR06 | consumers skip it (dead-letter topic) and keep working | fails (R3): the processor skips it since week 3, the persister still crashes; re-test week 6 |
-| RT-07 | Full restart without wiping volumes | F10, NFR05 | data kept, processing continues | week 8 |
+| RT-07 | Full restart without wiping volumes | F10, NFR05 | data kept, processing continues | not run (test report 6.2) |
 
 ### Security (SEC)
 
 | ID | Test | Req. | Expected result | Status |
 |---|---|---|---|---|
-| SEC-01 | Schema-invalid flows sent into the pipeline | NFR06 | rejected at the edge, never crash a consumer | fails (R3), re-test week 3 |
+| SEC-01 | Schema-invalid flows sent into the pipeline | NFR06 | rejected at the edge, never crash a consumer | partly: the importer and the load generator reject invalid flows (#51), the processor skips them; the persister still stops on one (RT-06) |
 | SEC-02 | Broken, oversized and non-PCAP files imported | F01, NFR06 | rejected with an error report, importer keeps running | pass (`tests/integration/test_import.py`) |
-| SEC-03 | Request without a token | NFR06 | 401 | week 6 |
-| SEC-04 | Non-admin token on administrative operations (thresholds) | NFR06 | 403 | week 6 |
-| SEC-05 | Tampered or expired JWT | NFR06 | 401 | week 6 |
-| SEC-06 | Injection strings in query parameters | NFR06 | 422 or empty result, no 500, no SQL error in the response | week 6 |
-| SEC-07 | Too many requests from one client | NFR06 | 429 after the limit | week 6 |
+| SEC-03 | Request without a token | NFR06 | 401 | pass on all 19 protected routes (`services/api/tests/integration/test_security.py`); the 3 detection routes failed in week 6 and check the token since #82 |
+| SEC-04 | Non-admin token on administrative operations (thresholds) | NFR06 | 403 | pass (`test_security.py`, all 4 admin operations, nothing changes) |
+| SEC-05 | Tampered or expired JWT | NFR06 | 401 | pass on all protected routes (expired, another user's id, wrong key, `alg: none`, `test_security.py`) |
+| SEC-06 | Injection strings in query parameters | NFR06 | 422 or empty result, no 500, no SQL error in the response | pass (`test_security.py`, 10 strings in 19 query parameters) |
+| SEC-07 | Too many requests from one client | NFR06 | 429 after the limit | pass: login 10 per minute per address (429 even with the right password), 120 requests per minute per user, both with `Retry-After` (`test_security.py`, limits from #82) |
 | SEC-08 | HTML inside detection fields | NFR06 | shown as text on the dashboard, no script runs | week 7 |
 | SEC-09 | Secret scanning | NFR06 | gitleaks on every push finds nothing; `.env` never committed | automated in CI |
-| SEC-10 | Dependency audit (pip-audit, npm audit) | NFR06 | no known high/critical vulnerabilities, or documented | week 9 |
+| SEC-10 | Dependency audit (pip-audit, npm audit) | NFR06 | no known high/critical vulnerabilities, or documented | pass on 2026-12-08: pip-audit finds nothing, npm audit found react-router 8.5.0 (updated to 8.5.3) |
 | SEC-11 | Exposed ports and container users | NFR06 | only 127.0.0.1 ports; containers run as non-root | checked in week 1, automated in week 9 |
-| SEC-12 | OWASP ZAP baseline scan of API and dashboard | NFR06 | no high-risk findings | week 9 |
+| SEC-12 | OWASP ZAP baseline scan of API and dashboard | NFR06 | no high-risk findings | not run (test report 6.2) |
 
 ## 13. Reporting
 
